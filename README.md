@@ -1,7 +1,7 @@
 <div align="center">
 
-# 🛡️ CyberSentinel EDR & DLP Platform
-### Enterprise Endpoint Detection, Response, Data Loss Prevention & Remote Command Console
+# 🛡️ Cyber Monitor // Enterprise Command Console
+### Endpoint Detection, Live Telemetry, DLP & Remote Command Platform
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-00ff66.svg?style=for-the-badge&logo=python&logoColor=black)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-00ff66.svg?style=for-the-badge&logo=fastapi&logoColor=black)](https://fastapi.tiangolo.com/)
@@ -18,7 +18,7 @@
 ---
 
 ### 🖥️ Command Console Preview
-![CyberSentinel Central Command Console](1.png)
+![Cyber Monitor Central Command Console](1.png)
 *Central Command Dashboard displaying active endpoint status, real-time statistics, IP network audits, and system health.*
 
 </div>
