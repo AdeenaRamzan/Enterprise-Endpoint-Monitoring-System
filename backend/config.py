@@ -19,6 +19,17 @@ class Settings(BaseSettings):
 
     storage_root: str = os.getenv("STORAGE_ROOT", "./storage")
 
+    # ---------- AI / LLM Configuration ----------
+    llm_provider: str = os.getenv("LLM_PROVIDER", "ollama")  # "ollama" | "groq"
+    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3")
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    groq_model: str = os.getenv("GROQ_MODEL", "llama-3.1-70b-versatile")
+
+    # ---------- Daily Report Scheduler ----------
+    daily_report_hour: int = int(os.getenv("DAILY_REPORT_HOUR", "18"))  # 6 PM server-local
+    daily_report_minute: int = int(os.getenv("DAILY_REPORT_MINUTE", "0"))
+
     class Config:
         env_file = ".env"
 

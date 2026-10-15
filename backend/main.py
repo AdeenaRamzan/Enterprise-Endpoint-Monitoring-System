@@ -14,6 +14,7 @@ from config import settings
 from models import (
     init_db, get_db, User, Role, Employee, ConsentLog, Screenshot, ActivityEvent,
     AlertRule, AlertEvent, AuditLog, RemoteSession,
+    IdleTimePeriod, AppCategory, AppUsageLog, DailyReport,
 )
 from auth import (
     hash_password, verify_password, create_access_token, get_current_user, decode_token,
@@ -23,6 +24,11 @@ from audit import log_audit
 from presence import update_presence, get_presence, get_all_presence
 from ws import console_manager, remote_manager
 from alerts import alert_engine_loop
+from ai_summary import (
+    generate_daily_report, aggregate_daily_stats, daily_report_scheduler_loop,
+    ask_employee_activity_llm,
+)
+from schemas import ChatQueryRequest, ChatQueryResponse
 
 STORAGE_ROOT = Path(settings.storage_root)
 
@@ -35,6 +41,7 @@ async def startup():
     init_db()
     await console_manager.start_redis_listener()
     asyncio.create_task(alert_engine_loop())
+    asyncio.create_task(daily_report_scheduler_loop())
 
     # Bootstrap a SuperAdmin on first run if none exists, so there's always
     # a way in. Change this password immediately in a real deployment.
@@ -110,13 +117,24 @@ async def upload_screenshot(employee_id: str = Form(...), captured_at: str = For
 
     day_folder = STORAGE_ROOT / employee_id / date.today().isoformat()
     day_folder.mkdir(parents=True, exist_ok=True)
-    safe_ts = captured_at.replace(":", "-")
+    safe_ts = captured_at.replace(":", "-").replace("+", "_")
     dest_path = day_folder / f"{safe_ts}.png"
     with dest_path.open("wb") as out:
         shutil.copyfileobj(file.file, out)
 
-    db.add(Screenshot(employee_id=employee_id, captured_at=datetime.fromisoformat(captured_at),
+    safe_captured_at = datetime.fromisoformat(captured_at)
+    if safe_captured_at.tzinfo is not None:
+        safe_captured_at = safe_captured_at.replace(tzinfo=None)
+
+    db.add(Screenshot(employee_id=employee_id, captured_at=safe_captured_at,
                        stored_path=str(dest_path), uploaded_at=datetime.utcnow()))
+
+    # Mark employee as actively online and update last_seen_at timestamp
+    emp = db.query(Employee).filter(Employee.employee_id == employee_id).first()
+    if emp:
+        emp.last_seen_at = datetime.utcnow()
+    update_presence(employee_id, "active")
+
     db.commit()
     return {"status": "stored", "path": str(dest_path)}
 
@@ -319,12 +337,110 @@ def status_grid(user: User = Depends(require_read), db: Session = Depends(get_db
 
 @app.websocket("/ws/agent_heartbeat")
 async def agent_heartbeat_ws(ws: WebSocket):
-    """Agent connects and streams {employee_id, status, active_app} every 5-10s."""
+    """Agent connects and streams messages over a single WebSocket.
+
+    Message types (distinguished by 'msg_type' field):
+      - 'heartbeat' (or missing msg_type for backward compat):
+            {employee_id, status, active_app} every 5-10s -> presence update
+      - 'idle_state_change':
+            {employee_id, state, timestamp, idle_seconds} on state transitions
+            -> creates/closes IdleTimePeriod records
+      - 'app_window':
+            {employee_id, window_title, timestamp} every 60s
+            -> categorizes and inserts AppUsageLog
+    """
     await ws.accept()
     try:
         while True:
             data = await ws.receive_json()
-            update_presence(data["employee_id"], data["status"], data.get("active_app"))
+            msg_type = data.get("msg_type", "heartbeat")
+
+            if msg_type == "heartbeat":
+                # Existing behavior: update ephemeral presence
+                update_presence(data["employee_id"], data["status"], data.get("active_app"))
+
+            elif msg_type == "idle_state_change":
+                # Persistent idle tracking: create/close IdleTimePeriod records
+                employee_id = data["employee_id"]
+                state = data["state"]
+                timestamp_str = data.get("timestamp")
+                ts = datetime.fromisoformat(timestamp_str) if timestamp_str else datetime.utcnow()
+                if ts.tzinfo is not None:
+                    ts = ts.replace(tzinfo=None)
+
+                db = next(get_db())
+                try:
+                    if state == "idle":
+                        # Employee just went idle -> open a new period
+                        period = IdleTimePeriod(
+                            employee_id=employee_id,
+                            started_at=ts,
+                        )
+                        db.add(period)
+                        db.commit()
+                    elif state == "active":
+                        # Employee returned from idle -> close the open period
+                        open_period = (
+                            db.query(IdleTimePeriod)
+                            .filter(
+                                IdleTimePeriod.employee_id == employee_id,
+                                IdleTimePeriod.ended_at.is_(None),
+                            )
+                            .order_by(IdleTimePeriod.id.desc())
+                            .first()
+                        )
+                        if open_period:
+                            open_period.ended_at = ts
+                            open_period.duration_seconds = (ts - open_period.started_at).total_seconds()
+                            db.commit()
+                except Exception as e:
+                    db.rollback()
+                    print(f"[ws] idle_state_change error for {employee_id}: {e}")
+                finally:
+                    db.close()
+
+            elif msg_type == "app_window":
+                # Window title categorization and logging
+                employee_id = data["employee_id"]
+                window_title = data.get("window_title", "")
+                timestamp_str = data.get("timestamp")
+                ts = datetime.fromisoformat(timestamp_str) if timestamp_str else datetime.utcnow()
+                if ts.tzinfo is not None:
+                    ts = ts.replace(tzinfo=None)
+
+                if not window_title:
+                    continue
+
+                db = next(get_db())
+                try:
+                    # Categorize: match window title against AppCategory keywords
+                    # Longer keywords match first for specificity (e.g. "Microsoft Teams" before "Teams")
+                    categories = (
+                        db.query(AppCategory)
+                        .order_by(AppCategory.keyword.desc())  # longer strings sort later, reversed
+                        .all()
+                    )
+                    matched_category = "Uncategorized"
+                    title_lower = window_title.lower()
+                    # Sort by keyword length descending for specificity
+                    for cat in sorted(categories, key=lambda c: len(c.keyword), reverse=True):
+                        if cat.keyword.lower() in title_lower:
+                            matched_category = cat.category
+                            break
+
+                    db.add(AppUsageLog(
+                        employee_id=employee_id,
+                        window_title=window_title,
+                        category=matched_category,
+                        captured_at=ts,
+                    ))
+                    db.commit()
+                except Exception as e:
+                    db.rollback()
+                    print(f"[ws] app_window error for {employee_id}: {e}")
+                finally:
+                    db.close()
+
     except WebSocketDisconnect:
         pass
 
@@ -756,6 +872,375 @@ def query_public_audit_log(db: Session = Depends(get_db), limit: int = 200):
              "target_employee_id": r.target_employee_id, "detail": r.detail, "at": r.at.isoformat()} for r in rows]
 
 
+# ============================================================
+# Productivity Tracking Endpoints (Features 1, 2, 3)
+# ============================================================
+
+# ---------- Helper: categorize window title ----------
+
+def _categorize_window_title(db: Session, window_title: str) -> str:
+    """Match a window title against AppCategory keywords. Longest keyword
+    match wins for specificity (e.g. 'Microsoft Teams' before 'Teams')."""
+    if not window_title:
+        return "Uncategorized"
+    categories = db.query(AppCategory).all()
+    title_lower = window_title.lower()
+    for cat in sorted(categories, key=lambda c: len(c.keyword), reverse=True):
+        if cat.keyword.lower() in title_lower:
+            return cat.category
+    return "Uncategorized"
+
+
+# ---------- Authenticated Endpoints ----------
+
+@app.get("/productivity/idle/{employee_id}")
+def list_idle_periods(
+    employee_id: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    limit: int = 200,
+    user: User = Depends(require_read),
+    db: Session = Depends(get_db),
+):
+    """List idle time periods for an employee. Filterable by date range."""
+    allowed = visible_employee_ids(user, db)
+    if allowed is not None and employee_id not in allowed:
+        raise HTTPException(status_code=403, detail="Not permitted to view this employee")
+
+    query = db.query(IdleTimePeriod).filter(IdleTimePeriod.employee_id == employee_id)
+    if date_from:
+        query = query.filter(IdleTimePeriod.started_at >= datetime.fromisoformat(date_from))
+    if date_to:
+        dt_to = datetime.fromisoformat(date_to) + timedelta(days=1)
+        query = query.filter(IdleTimePeriod.started_at < dt_to)
+
+    periods = query.order_by(IdleTimePeriod.id.desc()).limit(min(limit, 1000)).all()
+    return [{
+        "id": p.id, "employee_id": p.employee_id,
+        "started_at": p.started_at.isoformat(), "ended_at": p.ended_at.isoformat() if p.ended_at else None,
+        "duration_seconds": p.duration_seconds,
+    } for p in periods]
+
+
+@app.get("/productivity/app-usage/{employee_id}")
+def list_app_usage(
+    employee_id: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    category: Optional[str] = None,
+    limit: int = 200,
+    user: User = Depends(require_read),
+    db: Session = Depends(get_db),
+):
+    """List categorized app usage logs for an employee."""
+    allowed = visible_employee_ids(user, db)
+    if allowed is not None and employee_id not in allowed:
+        raise HTTPException(status_code=403, detail="Not permitted to view this employee")
+
+    query = db.query(AppUsageLog).filter(AppUsageLog.employee_id == employee_id)
+    if date_from:
+        query = query.filter(AppUsageLog.captured_at >= datetime.fromisoformat(date_from))
+    if date_to:
+        dt_to = datetime.fromisoformat(date_to) + timedelta(days=1)
+        query = query.filter(AppUsageLog.captured_at < dt_to)
+    if category and category != "All":
+        query = query.filter(AppUsageLog.category == category)
+
+    logs = query.order_by(AppUsageLog.id.desc()).limit(min(limit, 1000)).all()
+    return [{
+        "id": l.id, "employee_id": l.employee_id, "window_title": l.window_title,
+        "category": l.category, "captured_at": l.captured_at.isoformat(),
+    } for l in logs]
+
+
+@app.get("/productivity/stats/{employee_id}")
+def get_productivity_stats(
+    employee_id: str,
+    report_date: Optional[str] = None,
+    user: User = Depends(require_read),
+    db: Session = Depends(get_db),
+):
+    """Aggregated productivity statistics for one employee for one day."""
+    allowed = visible_employee_ids(user, db)
+    if allowed is not None and employee_id not in allowed:
+        raise HTTPException(status_code=403, detail="Not permitted to view this employee")
+
+    target_date = date.fromisoformat(report_date) if report_date else date.today()
+    stats = aggregate_daily_stats(db, employee_id, target_date)
+
+    # Convert date to string for JSON serialization
+    stats["date"] = stats["date"].isoformat()
+    return stats
+
+
+@app.get("/productivity/report/{employee_id}")
+def get_daily_reports(
+    employee_id: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user: User = Depends(require_read),
+    db: Session = Depends(get_db),
+):
+    """Get AI-generated daily productivity reports for an employee."""
+    allowed = visible_employee_ids(user, db)
+    if allowed is not None and employee_id not in allowed:
+        raise HTTPException(status_code=403, detail="Not permitted to view this employee")
+
+    query = db.query(DailyReport).filter(DailyReport.employee_id == employee_id)
+    if date_from:
+        query = query.filter(DailyReport.report_date >= date.fromisoformat(date_from))
+    if date_to:
+        query = query.filter(DailyReport.report_date <= date.fromisoformat(date_to))
+
+    reports = query.order_by(DailyReport.report_date.desc()).limit(30).all()
+    return [{
+        "id": r.id, "employee_id": r.employee_id, "report_date": r.report_date.isoformat(),
+        "total_active_minutes": r.total_active_minutes, "total_idle_minutes": r.total_idle_minutes,
+        "productive_minutes": r.productive_minutes, "unproductive_minutes": r.unproductive_minutes,
+        "neutral_minutes": r.neutral_minutes, "communication_minutes": r.communication_minutes,
+        "top_apps": r.top_apps, "ai_summary": r.ai_summary,
+        "productivity_score": r.productivity_score, "generated_at": r.generated_at.isoformat(),
+    } for r in reports]
+
+
+@app.post("/productivity/report/generate/{employee_id}")
+def trigger_report_generation(
+    employee_id: str,
+    report_date: Optional[str] = None,
+    force: bool = False,
+    user: User = Depends(require_it),
+    db: Session = Depends(get_db),
+):
+    """Manually trigger AI report generation for an employee."""
+    target_date = date.fromisoformat(report_date) if report_date else date.today()
+    result = generate_daily_report(employee_id, target_date, force=force)
+    log_audit(db, user, "generate_daily_report", target_employee_id=employee_id,
+              detail={"report_date": target_date.isoformat(), "status": result.get("status")})
+    return result
+
+
+@app.get("/productivity/categories")
+def list_app_categories(user: User = Depends(require_read), db: Session = Depends(get_db)):
+    """List all app category keyword mappings."""
+    cats = db.query(AppCategory).order_by(AppCategory.keyword).all()
+    return [{
+        "id": c.id, "keyword": c.keyword, "category": c.category,
+        "created_at": c.created_at.isoformat(),
+    } for c in cats]
+
+
+@app.post("/productivity/categories")
+def create_app_category(
+    keyword: str = Form(...),
+    category: str = Form(...),
+    user: User = Depends(require_it),
+    db: Session = Depends(get_db),
+):
+    """Create or update an app category mapping."""
+    if category not in ("Productive", "Unproductive", "Neutral", "Communication"):
+        raise HTTPException(status_code=400, detail="Invalid category. Must be: Productive, Unproductive, Neutral, Communication")
+
+    existing = db.query(AppCategory).filter(AppCategory.keyword == keyword).first()
+    if existing:
+        existing.category = category
+        db.commit()
+        return {"id": existing.id, "status": "updated"}
+
+    cat = AppCategory(keyword=keyword, category=category)
+    db.add(cat)
+    db.commit()
+    log_audit(db, user, "create_app_category", detail={"keyword": keyword, "category": category})
+    return {"id": cat.id, "status": "created"}
+
+
+@app.delete("/productivity/categories/{category_id}")
+def delete_app_category(
+    category_id: int,
+    user: User = Depends(require_it),
+    db: Session = Depends(get_db),
+):
+    """Delete an app category mapping."""
+    cat = db.query(AppCategory).get(category_id)
+    if cat:
+        log_audit(db, user, "delete_app_category", detail={"keyword": cat.keyword, "category": cat.category})
+        db.delete(cat)
+        db.commit()
+    return {"status": "deleted"}
+
+
+# ---------- Public Productivity Endpoints (Embedded Web UI) ----------
+
+@app.get("/public/productivity/idle/{employee_id}")
+def public_list_idle_periods(
+    employee_id: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+):
+    query = db.query(IdleTimePeriod).filter(IdleTimePeriod.employee_id == employee_id)
+    if date_from:
+        query = query.filter(IdleTimePeriod.started_at >= datetime.fromisoformat(date_from))
+    if date_to:
+        dt_to = datetime.fromisoformat(date_to) + timedelta(days=1)
+        query = query.filter(IdleTimePeriod.started_at < dt_to)
+
+    periods = query.order_by(IdleTimePeriod.id.desc()).limit(min(limit, 1000)).all()
+    return [{
+        "id": p.id, "employee_id": p.employee_id,
+        "started_at": p.started_at.isoformat(), "ended_at": p.ended_at.isoformat() if p.ended_at else None,
+        "duration_seconds": p.duration_seconds,
+    } for p in periods]
+
+
+@app.get("/public/productivity/app-usage/{employee_id}")
+def public_list_app_usage(
+    employee_id: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    category: Optional[str] = None,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+):
+    query = db.query(AppUsageLog).filter(AppUsageLog.employee_id == employee_id)
+    if date_from:
+        query = query.filter(AppUsageLog.captured_at >= datetime.fromisoformat(date_from))
+    if date_to:
+        dt_to = datetime.fromisoformat(date_to) + timedelta(days=1)
+        query = query.filter(AppUsageLog.captured_at < dt_to)
+    if category and category != "All":
+        query = query.filter(AppUsageLog.category == category)
+
+    logs = query.order_by(AppUsageLog.id.desc()).limit(min(limit, 1000)).all()
+    return [{
+        "id": l.id, "employee_id": l.employee_id, "window_title": l.window_title,
+        "category": l.category, "captured_at": l.captured_at.isoformat(),
+    } for l in logs]
+
+
+@app.get("/public/productivity/stats/{employee_id}")
+def public_get_productivity_stats(
+    employee_id: str,
+    report_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    target_date = date.fromisoformat(report_date) if report_date else date.today()
+    stats = aggregate_daily_stats(db, employee_id, target_date)
+    stats["date"] = stats["date"].isoformat()
+    return stats
+
+
+@app.get("/public/productivity/report/{employee_id}")
+def public_get_daily_reports(
+    employee_id: str,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(DailyReport).filter(DailyReport.employee_id == employee_id)
+    if date_from:
+        query = query.filter(DailyReport.report_date >= date.fromisoformat(date_from))
+    if date_to:
+        query = query.filter(DailyReport.report_date <= date.fromisoformat(date_to))
+
+    reports = query.order_by(DailyReport.report_date.desc()).limit(30).all()
+    return [{
+        "id": r.id, "employee_id": r.employee_id, "report_date": r.report_date.isoformat(),
+        "total_active_minutes": r.total_active_minutes, "total_idle_minutes": r.total_idle_minutes,
+        "productive_minutes": r.productive_minutes, "unproductive_minutes": r.unproductive_minutes,
+        "neutral_minutes": r.neutral_minutes, "communication_minutes": r.communication_minutes,
+        "top_apps": r.top_apps, "ai_summary": r.ai_summary,
+        "productivity_score": r.productivity_score, "generated_at": r.generated_at.isoformat(),
+    } for r in reports]
+
+
+@app.post("/public/productivity/report/generate/{employee_id}")
+def public_trigger_report_generation(
+    employee_id: str,
+    report_date: Optional[str] = None,
+    force: bool = False,
+    db: Session = Depends(get_db),
+):
+    target_date = date.fromisoformat(report_date) if report_date else date.today()
+    return generate_daily_report(employee_id, target_date, force=force)
+
+
+@app.get("/public/productivity/categories")
+def public_list_app_categories(db: Session = Depends(get_db)):
+    cats = db.query(AppCategory).order_by(AppCategory.keyword).all()
+    return [{
+        "id": c.id, "keyword": c.keyword, "category": c.category,
+        "created_at": c.created_at.isoformat(),
+    } for c in cats]
+
+
+@app.post("/public/productivity/categories")
+def public_create_app_category(
+    keyword: str = Form(...),
+    category: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    if category not in ("Productive", "Unproductive", "Neutral", "Communication"):
+        raise HTTPException(status_code=400, detail="Invalid category")
+
+    existing = db.query(AppCategory).filter(AppCategory.keyword == keyword).first()
+    if existing:
+        existing.category = category
+        db.commit()
+        return {"id": existing.id, "status": "updated"}
+
+    cat = AppCategory(keyword=keyword, category=category)
+    db.add(cat)
+    db.commit()
+    return {"id": cat.id, "status": "created"}
+
+
+@app.delete("/public/productivity/categories/{category_id}")
+def public_delete_app_category(category_id: int, db: Session = Depends(get_db)):
+    cat = db.query(AppCategory).get(category_id)
+    if cat:
+        db.delete(cat)
+        db.commit()
+    return {"status": "deleted"}
+
+
+# ---------- AI Q&A Chat Endpoints (Step 2) ----------
+
+@app.post("/productivity/chat/{employee_id}", response_model=ChatQueryResponse)
+def chat_employee_activity(
+    employee_id: str,
+    payload: ChatQueryRequest,
+    user: User = Depends(require_read),
+    db: Session = Depends(get_db),
+):
+    """
+    Q&A interactive endpoint querying employee activity logs with LangChain + ChatOllama.
+    """
+    allowed = visible_employee_ids(user, db)
+    if allowed is not None and employee_id not in allowed:
+        raise HTTPException(status_code=403, detail="Not permitted to access this employee data")
+
+    try:
+        response_text = ask_employee_activity_llm(employee_id=employee_id, question=payload.question)
+        log_audit(db, user, "chat_ai_query", target_employee_id=employee_id, detail={"question": payload.question})
+        return ChatQueryResponse(answer=response_text)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI Chat Error: {str(e)}")
+
+
+@app.post("/public/productivity/chat/{employee_id}", response_model=ChatQueryResponse)
+def public_chat_employee_activity(
+    employee_id: str,
+    payload: ChatQueryRequest,
+):
+    """Public mirror Q&A chat endpoint for the embedded Web UI."""
+    try:
+        response_text = ask_employee_activity_llm(employee_id=employee_id, question=payload.question)
+        return ChatQueryResponse(answer=response_text)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI Chat Error: {str(e)}")
+
+
 @app.get("/", response_class=HTMLResponse)
 def index_web_ui():
     return """<!DOCTYPE html>
@@ -931,6 +1416,146 @@ def index_web_ui():
         .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.88); backdrop-filter: blur(10px); z-index: 1000; justify-content: center; align-items: center; }
         .modal-content { background: var(--surface); border: 2px solid var(--neon-green); border-radius: 16px; padding: 1.5rem; max-width: 90vw; max-height: 90vh; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 0 30px var(--neon-green-glow); }
         .modal-content img { max-width: 100%; max-height: 75vh; border-radius: 8px; object-fit: contain; }
+
+        /* AI Insights & Productivity Styles */
+        .ai-banner {
+            background: linear-gradient(135deg, rgba(0, 255, 102, 0.08), rgba(0, 243, 255, 0.05));
+            border: 1px solid var(--border);
+            border-left: 4px solid var(--neon-green);
+            border-radius: 14px;
+            padding: 1.4rem;
+            margin-bottom: 1.5rem;
+            box-shadow: 0 0 25px rgba(0, 255, 102, 0.08);
+        }
+        .score-circle {
+            width: 80px; height: 80px; border-radius: 50%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            border: 3px solid var(--neon-green); box-shadow: 0 0 15px var(--neon-green-glow);
+            font-family: 'JetBrains Mono', monospace; font-weight: 800; background: #000;
+        }
+        .progress-bar-bg {
+            width: 100%; height: 8px; background: #030805;
+            border-radius: 4px; overflow: hidden; border: 1px solid rgba(0, 255, 102, 0.15);
+            margin-top: 5px;
+        }
+        .progress-bar-fill {
+            height: 100%; border-radius: 4px; transition: width 0.4s ease;
+        }
+
+        /* AI Intelligence Q&A Chat Styling (Step 3) */
+        .ai-chat-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 1.4rem;
+            margin-top: 1.5rem;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .ai-chat-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(0, 255, 102, 0.15);
+            padding-bottom: 0.8rem;
+        }
+        .ai-chat-title {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--neon-cyan);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            letter-spacing: 0.04em;
+        }
+        .chat-history-container {
+            height: 320px;
+            background: #020704;
+            border: 1px solid rgba(0, 255, 102, 0.15);
+            border-radius: 10px;
+            padding: 1rem;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.8);
+        }
+        .chat-history-container::-webkit-scrollbar { width: 6px; }
+        .chat-history-container::-webkit-scrollbar-thumb {
+            background: rgba(0, 255, 102, 0.3);
+            border-radius: 3px;
+        }
+        .chat-msg {
+            max-width: 82%;
+            padding: 10px 14px;
+            border-radius: 10px;
+            font-size: 0.875rem;
+            line-height: 1.5;
+        }
+        .chat-msg-user {
+            align-self: flex-end;
+            background: rgba(0, 243, 255, 0.12);
+            border: 1px solid rgba(0, 243, 255, 0.35);
+            color: #d8faff;
+            border-bottom-right-radius: 2px;
+        }
+        .chat-msg-ai {
+            align-self: flex-start;
+            background: rgba(0, 255, 102, 0.08);
+            border: 1px solid rgba(0, 255, 102, 0.3);
+            color: var(--text);
+            border-bottom-left-radius: 2px;
+        }
+        .chat-msg-meta {
+            font-size: 0.68rem;
+            font-family: 'JetBrains Mono', monospace;
+            color: var(--text-muted);
+            margin-bottom: 4px;
+            text-transform: uppercase;
+        }
+        .chat-input-bar {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+        .chat-input-bar input {
+            flex: 1;
+            background: #020704;
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 11px 16px;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            outline: none;
+            font-family: 'Outfit', sans-serif;
+            transition: all 0.2s ease;
+        }
+        .chat-input-bar input:focus {
+            border-color: var(--neon-cyan);
+            box-shadow: 0 0 14px rgba(0, 243, 255, 0.3);
+        }
+        .chat-send-button {
+            background: linear-gradient(135deg, rgba(0, 243, 255, 0.2), rgba(0, 255, 102, 0.2));
+            border: 1px solid var(--neon-cyan);
+            color: var(--neon-cyan);
+            font-weight: 700;
+            padding: 11px 22px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.875rem;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.2s ease;
+            box-shadow: 0 0 15px rgba(0, 243, 255, 0.15);
+        }
+        .chat-send-button:hover {
+            background: var(--neon-cyan);
+            color: #000;
+            box-shadow: 0 0 20px rgba(0, 243, 255, 0.5);
+        }
     </style>
 </head>
 <body>
@@ -962,6 +1587,7 @@ def index_web_ui():
         <button class="tab-btn" onclick="switchTab('live-view')">Live Wall</button>
         <button class="tab-btn" onclick="switchTab('remote')">Remote Desktop</button>
         <button class="tab-btn" onclick="switchTab('activity')">Activity Logs</button>
+        <button class="tab-btn" onclick="switchTab('productivity')">⚡ AI Insights</button>
         <button class="tab-btn" onclick="switchTab('alerts')">Alerts & Rules</button>
         <button class="tab-btn" onclick="switchTab('users')">Console Users</button>
         <button class="tab-btn" onclick="switchTab('audit')">Audit Logs</button>
@@ -1142,6 +1768,165 @@ def index_web_ui():
             </div>
         </div>
 
+        <!-- 7.5. AI Insights & Workplace Productivity -->
+        <div id="tab-productivity" class="tab-content">
+            <div class="card">
+                <div class="card-title">
+                    <span>⚡ AI Productivity & Workplace Analytics</span>
+                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                        <select id="prod-emp-select" onchange="loadProductivity()"></select>
+                        <input type="date" id="prod-date-select" class="input" onchange="loadProductivity()" />
+                        <button id="btn-gen-ai-report" class="btn" onclick="generateAIReport()">⚡ Generate AI Report Now</button>
+                    </div>
+                </div>
+
+                <!-- AI Executive Summary Banner -->
+                <div class="ai-banner">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 280px;">
+                            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+                                <span class="badge badge-active" style="background: rgba(0, 243, 255, 0.15); color: var(--neon-cyan); border-color: rgba(0, 243, 255, 0.3);">AI EXECUTIVE SUMMARY</span>
+                                <span id="prod-report-date-badge" style="font-size: 0.75rem; color: var(--text-muted); font-family: 'JetBrains Mono';"></span>
+                            </div>
+                            <p id="prod-ai-summary" style="font-size: 1rem; line-height: 1.6; color: var(--text); font-weight: 400;">
+                                Select an employee and click "Generate AI Report Now" to run an on-premise LangChain analysis of daily productivity.
+                            </p>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 15px;">
+                            <div style="text-align: right;">
+                                <div style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600; text-transform: uppercase;">Productivity Score</div>
+                                <div id="prod-score-label" style="font-size: 0.85rem; color: var(--neon-green); font-weight: 700;">CALCULATING</div>
+                            </div>
+                            <div class="score-circle">
+                                <span id="prod-score-num" style="font-size: 1.6rem; color: var(--neon-green);">0</span>
+                                <span style="font-size: 0.65rem; color: var(--text-muted); margin-top: -4px;">/ 100</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Key Metrics Grid -->
+                <div class="stats-grid" style="margin-bottom: 1.5rem;">
+                    <div class="stat-card">
+                        <div class="stat-label">Total Tracked Time</div>
+                        <div class="stat-value" id="prod-total-time">0h 0m</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-label">Active Work Time</div>
+                        <div class="stat-value" id="prod-active-time" style="color: var(--neon-green);">0h 0m</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-label">Idle Inactivity Time</div>
+                        <div class="stat-value" id="prod-idle-time" style="color: var(--warning);">0h 0m</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-label">Productive Ratio</div>
+                        <div class="stat-value" id="prod-pct-ratio" style="color: var(--neon-cyan);">0%</div>
+                    </div>
+                </div>
+
+                <!-- Category Breakdown & Top Apps -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.4rem; margin-bottom: 1.5rem;">
+                    <!-- Category Breakdown -->
+                    <div class="card" style="margin-bottom: 0;">
+                        <div class="card-title" style="font-size: 1rem;">Activity Category Breakdown</div>
+                        <div id="prod-category-bars" style="display: flex; flex-direction: column; gap: 14px;">
+                            <div>
+                                <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+                                    <span>Productive (Dev / Office / Tools)</span>
+                                    <span id="prod-cat-prod-val" class="font-mono">0 min</span>
+                                </div>
+                                <div class="progress-bar-bg"><div id="prod-bar-productive" class="progress-bar-fill" style="width: 0%; background: var(--neon-green);"></div></div>
+                            </div>
+                            <div>
+                                <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+                                    <span>Communication (Teams / Slack / Zoom)</span>
+                                    <span id="prod-cat-comm-val" class="font-mono">0 min</span>
+                                </div>
+                                <div class="progress-bar-bg"><div id="prod-bar-communication" class="progress-bar-fill" style="width: 0%; background: var(--neon-cyan);"></div></div>
+                            </div>
+                            <div>
+                                <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+                                    <span>Neutral (Browsers / Explorer)</span>
+                                    <span id="prod-cat-neut-val" class="font-mono">0 min</span>
+                                </div>
+                                <div class="progress-bar-bg"><div id="prod-bar-neutral" class="progress-bar-fill" style="width: 0%; background: #a0aec0;"></div></div>
+                            </div>
+                            <div>
+                                <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+                                    <span>Unproductive (Media / Games / Social)</span>
+                                    <span id="prod-cat-unpr-val" class="font-mono">0 min</span>
+                                </div>
+                                <div class="progress-bar-bg"><div id="prod-bar-unproductive" class="progress-bar-fill" style="width: 0%; background: var(--danger);"></div></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Top 5 Applications -->
+                    <div class="card" style="margin-bottom: 0;">
+                        <div class="card-title" style="font-size: 1rem;">Top 5 Active Applications</div>
+                        <div id="prod-top-apps-list" style="display: flex; flex-direction: column; gap: 10px;">
+                            <div style="color: var(--text-muted); font-size: 0.85rem; text-align: center; padding: 2rem;">No application telemetry recorded for this date.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Idle Periods Table -->
+                <div class="card" style="margin-bottom: 0;">
+                    <div class="card-title" style="font-size: 1rem;">Recorded Inactivity & Idle Cycles (&ge; 5 min)</div>
+                    <div style="overflow-x: auto;">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 200px;">Idle Began</th>
+                                    <th style="width: 200px;">User Resumed</th>
+                                    <th style="width: 140px;">Total Duration</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="prod-idle-table">
+                                <tr><td colspan="4" style="text-align:center; color: var(--text-muted);">No idle cycles recorded</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- AI Intelligence Q&A Chat Window (Step 3) -->
+                <div class="ai-chat-card">
+                    <div class="ai-chat-header">
+                        <div class="ai-chat-title">
+                            <span>🤖 AI Workplace Intelligence Assistant</span>
+                        </div>
+                        <div style="font-size: 0.75rem; color: var(--text-muted); font-family: 'JetBrains Mono', monospace;">
+                            On-Premise Ollama Q&amp;A
+                        </div>
+                    </div>
+
+                    <!-- Message Display Area -->
+                    <div id="chat-history" class="chat-history-container">
+                        <div class="chat-msg chat-msg-ai">
+                            <div class="chat-msg-meta">System Intelligence</div>
+                            <div>Ask anything about this employee's activity logs, application usage, or idle periods for the selected date. (e.g. <em>"What applications were in focus around 2 PM?"</em> or <em>"Did they spend time on unauthorized messaging apps?"</em>)</div>
+                        </div>
+                    </div>
+
+                    <!-- Text Input & Send Button -->
+                    <div class="chat-input-bar">
+                        <input 
+                            id="chat-input" 
+                            type="text" 
+                            placeholder="Ask about this employee's activity logs (e.g. 'Summarize their morning tasks')..." 
+                            autocomplete="off" 
+                        />
+                        <button id="chat-send-btn" class="chat-send-button" type="button">
+                            <span>Send Query</span>
+                            <span>⚡</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- 8. Alert Rules & Events -->
         <div id="tab-alerts" class="tab-content">
             <div class="card" style="border-color: rgba(255, 0, 85, 0.3);">
@@ -1309,6 +2094,7 @@ def index_web_ui():
             if (activeTab === 'gallery') loadGallery();
             if (activeTab === 'live-view') loadLiveView();
             if (activeTab === 'activity') loadActivity();
+            if (activeTab === 'productivity') loadProductivity();
             if (activeTab === 'alerts') loadAlerts();
             if (activeTab === 'users') loadUsers();
             if (activeTab === 'audit') loadAudit();
@@ -1317,7 +2103,7 @@ def index_web_ui():
         async function populateEmployeeDropdowns() {
             const res = await fetch('/public/employees');
             const emps = await res.json();
-            const selects = ['gallery-emp-select', 'remote-emp-select', 'act-emp-select'];
+            const selects = ['gallery-emp-select', 'remote-emp-select', 'act-emp-select', 'prod-emp-select'];
             selects.forEach(id => {
                 const sel = document.getElementById(id);
                 if (!sel) return;
@@ -1863,6 +2649,227 @@ def index_web_ui():
             `).join('');
         }
 
+        // 11. AI Productivity & Analytics
+        async function loadProductivity() {
+            await populateEmployeeDropdowns();
+            const empId = document.getElementById('prod-emp-select').value;
+            const dateInput = document.getElementById('prod-date-select').value || new Date().toISOString().split('T')[0];
+            if (!empId) return;
+
+            // Fetch stats, AI reports, and idle periods in parallel
+            try {
+                const [statsRes, reportRes, idleRes] = await Promise.all([
+                    fetch(`/public/productivity/stats/${empId}?report_date=${dateInput}`),
+                    fetch(`/public/productivity/report/${empId}?date_from=${dateInput}&date_to=${dateInput}`),
+                    fetch(`/public/productivity/idle/${empId}?date_from=${dateInput}&date_to=${dateInput}`)
+                ]);
+
+                const stats = await statsRes.json();
+                const reports = await reportRes.json();
+                const idlePeriods = await idleRes.json();
+
+                // 1. Key Metrics
+                const fmtMins = (m) => {
+                    const mins = Math.round(m || 0);
+                    const hrs = Math.floor(mins / 60);
+                    const rem = mins % 60;
+                    return `${hrs}h ${rem}m`;
+                };
+
+                document.getElementById('prod-total-time').innerText = fmtMins(stats.total_tracked_minutes);
+                document.getElementById('prod-active-time').innerText = fmtMins(stats.total_active_minutes);
+                document.getElementById('prod-idle-time').innerText = fmtMins(stats.total_idle_minutes);
+                document.getElementById('prod-pct-ratio').innerText = `${stats.productivity_percentage || 0}%`;
+
+                // 2. AI Executive Summary & Score
+                const latestReport = (Array.isArray(reports) && reports.length > 0) ? reports[0] : null;
+                const score = latestReport ? latestReport.productivity_score : Math.round(stats.productivity_percentage || 0);
+                document.getElementById('prod-score-num').innerText = score;
+                
+                const scoreLabel = document.getElementById('prod-score-label');
+                if (score >= 75) {
+                    scoreLabel.innerText = 'HIGH FOCUS';
+                    scoreLabel.style.color = 'var(--neon-green)';
+                } else if (score >= 45) {
+                    scoreLabel.innerText = 'MODERATE';
+                    scoreLabel.style.color = 'var(--warning)';
+                } else {
+                    scoreLabel.innerText = 'ATTENTION';
+                    scoreLabel.style.color = 'var(--danger)';
+                }
+
+                if (latestReport && latestReport.ai_summary) {
+                    document.getElementById('prod-ai-summary').innerText = `"${latestReport.ai_summary}"`;
+                    document.getElementById('prod-report-date-badge').innerText = `Report generated: ${formatLocalTime(latestReport.generated_at)}`;
+                } else {
+                    document.getElementById('prod-ai-summary').innerHTML = `<em>No daily AI report generated yet for this date. Click <strong>"⚡ Generate AI Report Now"</strong> to run the LangChain summary model.</em>`;
+                    document.getElementById('prod-report-date-badge').innerText = '';
+                }
+
+                // 3. Category Breakdown Bars
+                const totalTracked = stats.total_tracked_minutes || 1;
+                const prodMins = stats.productive_minutes || 0;
+                const commMins = stats.communication_minutes || 0;
+                const neutMins = stats.neutral_minutes || 0;
+                const unprMins = stats.unproductive_minutes || 0;
+
+                document.getElementById('prod-cat-prod-val').innerText = `${prodMins} min (${Math.round(prodMins / totalTracked * 100)}%)`;
+                document.getElementById('prod-cat-comm-val').innerText = `${commMins} min (${Math.round(commMins / totalTracked * 100)}%)`;
+                document.getElementById('prod-cat-neut-val').innerText = `${neutMins} min (${Math.round(neutMins / totalTracked * 100)}%)`;
+                document.getElementById('prod-cat-unpr-val').innerText = `${unprMins} min (${Math.round(unprMins / totalTracked * 100)}%)`;
+
+                document.getElementById('prod-bar-productive').style.width = `${Math.min(100, Math.round(prodMins / totalTracked * 100))}%`;
+                document.getElementById('prod-bar-communication').style.width = `${Math.min(100, Math.round(commMins / totalTracked * 100))}%`;
+                document.getElementById('prod-bar-neutral').style.width = `${Math.min(100, Math.round(neutMins / totalTracked * 100))}%`;
+                document.getElementById('prod-bar-unproductive').style.width = `${Math.min(100, Math.round(unprMins / totalTracked * 100))}%`;
+
+                // 4. Top 5 Applications
+                const topAppsList = document.getElementById('prod-top-apps-list');
+                if (!stats.top_apps || stats.top_apps.length === 0) {
+                    topAppsList.innerHTML = '<div style="color: var(--text-muted); font-size: 0.85rem; text-align: center; padding: 2rem;">No application telemetry recorded for this date.</div>';
+                } else {
+                    const maxAppMins = Math.max(...stats.top_apps.map(a => a.minutes), 1);
+                    topAppsList.innerHTML = stats.top_apps.map(a => {
+                        const catColor = a.category === 'Productive' ? 'var(--neon-green)' :
+                                         a.category === 'Communication' ? 'var(--neon-cyan)' :
+                                         a.category === 'Unproductive' ? 'var(--danger)' : '#a0aec0';
+                        const pct = Math.round((a.minutes / maxAppMins) * 100);
+                        return `
+                            <div style="background: rgba(0,0,0,0.3); border: 1px solid rgba(0,255,102,0.1); border-radius: 8px; padding: 10px 12px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                                    <strong style="font-size: 0.85rem; color: var(--text);">${a.app}</strong>
+                                    <div style="display: flex; gap: 8px; align-items: center;">
+                                        <span class="badge" style="background: rgba(255,255,255,0.05); color: ${catColor}; border-color: ${catColor}; font-size: 0.65rem;">${a.category}</span>
+                                        <span class="font-mono" style="font-size: 0.8rem; color: var(--text-muted);">${a.minutes} min</span>
+                                    </div>
+                                </div>
+                                <div class="progress-bar-bg"><div class="progress-bar-fill" style="width: ${pct}%; background: ${catColor};"></div></div>
+                            </div>
+                        `;
+                    }).join('');
+                }
+
+                // 5. Idle Periods Table
+                const idleTable = document.getElementById('prod-idle-table');
+                if (!idlePeriods || idlePeriods.length === 0) {
+                    idleTable.innerHTML = '<tr><td colspan="4" style="text-align:center; color: var(--text-muted);">No idle cycles recorded for this date</td></tr>';
+                } else {
+                    idleTable.innerHTML = idlePeriods.map(p => {
+                        const durMins = p.duration_seconds ? Math.round(p.duration_seconds / 60) : 'In Progress';
+                        const isOngoing = !p.ended_at;
+                        return `
+                            <tr>
+                                <td style="font-family:'JetBrains Mono'; color:var(--warning);">${formatLocalTime(p.started_at)}</td>
+                                <td style="font-family:'JetBrains Mono'; color:var(--neon-green);">${p.ended_at ? formatLocalTime(p.ended_at) : '<span style="color:var(--warning)">Still Idle</span>'}</td>
+                                <td><strong>${typeof durMins === 'number' ? durMins + ' min' : durMins}</strong></td>
+                                <td><span class="badge ${isOngoing ? 'badge-warn' : 'badge-active'}">${isOngoing ? 'ONGOING' : 'RESOLVED'}</span></td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
+            } catch (err) {
+                console.error('Error loading productivity stats:', err);
+            }
+        }
+
+        async function generateAIReport() {
+            const empId = document.getElementById('prod-emp-select').value;
+            const dateInput = document.getElementById('prod-date-select').value || new Date().toISOString().split('T')[0];
+            if (!empId) return alert('Please select an employee first!');
+
+            const btn = document.getElementById('btn-gen-ai-report');
+            btn.disabled = true;
+            btn.innerText = '⏳ Generating Summary...';
+
+            try {
+                const res = await fetch(`/public/productivity/report/generate/${empId}?report_date=${dateInput}&force=true`, { method: 'POST' });
+                const data = await res.json();
+                if (data.status === 'skipped_no_data') {
+                    alert('No application or idle data recorded for this date to generate an AI report.');
+                }
+                await loadProductivity();
+            } catch (e) {
+                alert('Failed to generate report: ' + e);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = '⚡ Generate AI Report Now';
+            }
+        }
+
+        // 12. AI Q&A Chat Event Handlers (Step 4)
+        document.addEventListener('DOMContentLoaded', () => {
+            const sendBtn = document.getElementById('chat-send-btn');
+            const inputEl = document.getElementById('chat-input');
+            const historyEl = document.getElementById('chat-history');
+
+            if (sendBtn) {
+                sendBtn.addEventListener('click', async function () {
+                    const empSelector = document.getElementById('prod-emp-select');
+                    const question = inputEl.value.trim();
+                    const employeeId = empSelector ? empSelector.value : '';
+
+                    if (!employeeId) {
+                        alert('Please select an employee from the dropdown first.');
+                        return;
+                    }
+                    if (!question) return;
+
+                    // Append user question
+                    const userDiv = document.createElement('div');
+                    userDiv.className = 'chat-msg chat-msg-user';
+                    userDiv.innerHTML = `
+                        <div class="chat-msg-meta">You</div>
+                        <div>${question.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
+                    `;
+                    historyEl.appendChild(userDiv);
+                    inputEl.value = '';
+                    historyEl.scrollTop = historyEl.scrollHeight;
+
+                    // Append loading placeholder
+                    const aiDiv = document.createElement('div');
+                    aiDiv.className = 'chat-msg chat-msg-ai';
+                    aiDiv.innerHTML = `
+                        <div class="chat-msg-meta">AI Assistant</div>
+                        <div style="color: var(--neon-cyan);">Analyzing activity telemetry logs...</div>
+                    `;
+                    historyEl.appendChild(aiDiv);
+                    historyEl.scrollTop = historyEl.scrollHeight;
+
+                    try {
+                        const response = await fetch(`/public/productivity/chat/${encodeURIComponent(employeeId)}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ question: question })
+                        });
+
+                        if (!response.ok) {
+                            const err = await response.json().catch(() => ({}));
+                            throw new Error(err.detail || `HTTP ${response.status}`);
+                        }
+
+                        const data = await response.json();
+                        const textDiv = aiDiv.querySelector('div:last-child');
+                        textDiv.style.color = '';
+                        textDiv.innerText = data.answer || 'No response generated.';
+                    } catch (err) {
+                        const textDiv = aiDiv.querySelector('div:last-child');
+                        textDiv.style.color = 'var(--danger)';
+                        textDiv.innerText = `Error: ${err.message}`;
+                    } finally {
+                        historyEl.scrollTop = historyEl.scrollHeight;
+                    }
+                });
+            }
+
+            if (inputEl && sendBtn) {
+                inputEl.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') {
+                        sendBtn.click();
+                    }
+                });
+            }
+        });
+
         // Lightbox helper
         function openLightbox(src, caption) {
             document.getElementById('lightbox-img').src = src;
@@ -1874,6 +2881,9 @@ def index_web_ui():
         }
 
         // Initial Load & Polling
+        const datePicker = document.getElementById('prod-date-select');
+        if (datePicker) datePicker.value = new Date().toISOString().split('T')[0];
+
         loadOverview();
         setInterval(refreshCurrentTab, 5000);
     </script>

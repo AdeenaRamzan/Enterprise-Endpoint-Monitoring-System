@@ -29,6 +29,11 @@ wheels/
 *.db
 *.sqlite3
 backend/*.db
+storage/
+backend/storage/
+*.log
+agent/*.log
+
 
 # IDE & OS
 .vscode/

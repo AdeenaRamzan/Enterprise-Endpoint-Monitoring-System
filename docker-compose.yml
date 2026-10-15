@@ -1,0 +1,192 @@
+# ==============================================================
+# CyberSentinel — Docker Compose Backend Bundle
+# ==============================================================
+#
+# DEPLOYMENT INSTRUCTIONS FOR THE CTO / DEVOPS TEAM:
+#
+#   1. Install Docker & Docker Compose on the backend server.
+#   2. Place this file at the root of the project directory.
+#   3. Run:
+#        docker compose up -d --build
+#   4. Wait ~2 minutes for Ollama to pull the Llama 3 model on first boot.
+#   5. The Cyber Command Console is live at:
+#        http://<SERVER_IP>:8000
+#
+#   To stop:   docker compose down
+#   To reset:  docker compose down -v   (destroys database!)
+#   To view logs: docker compose logs -f api
+#
+# ARCHITECTURE:
+#   ┌─────────────┐     ┌──────────────────┐     ┌─────────────┐
+#   │ PostgreSQL   │◄────│  FastAPI Backend  │────►│   Ollama     │
+#   │ (Port 5432)  │     │  (Port 8000)      │     │  (Port 11434)│
+#   │ sentinelx_db │     │  sentinelx_api    │     │  sentinelx_  │
+#   │              │     │                    │     │  ollama      │
+#   └──────────────┘     └──────────────────┘     └─────────────┘
+#         │                      │                       │
+#         └──────────sentinelx_network───────────────────┘
+#                    (Internal bridge network)
+#
+# DATA PERSISTENCE:
+#   - PostgreSQL data → sentinelx_pgdata volume
+#   - Screenshot vault → sentinelx_storage volume
+#   - Ollama models   → sentinelx_ollama volume
+#
+# ==============================================================
+
+services:
+
+  # ============================================================
+  # SERVICE 1: PostgreSQL 15 Database
+  # ============================================================
+  # Stores all employee telemetry, screenshots metadata, idle time
+  # periods, app usage logs, AI daily reports, and RBAC users.
+  # Data persists across container restarts via the named volume.
+  # ============================================================
+  db:
+    image: postgres:15-alpine
+    container_name: sentinelx_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: monitoring
+      POSTGRES_PASSWORD: monitoring
+      POSTGRES_DB: monitoring
+    ports:
+      - "5432:5432"
+    volumes:
+      - sentinelx_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monitoring -d monitoring"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sentinelx_network
+
+  # ============================================================
+  # SERVICE 2: Ollama LLM Engine (Local AI — On-Premise)
+  # ============================================================
+  # Runs Llama 3 locally so employee productivity data NEVER
+  # leaves the corporate network. No external API calls.
+  #
+  # GPU SUPPORT:
+  #   If the server has an NVIDIA GPU with nvidia-container-toolkit
+  #   installed, Ollama will automatically use it for inference.
+  #   If no GPU is available, it falls back to CPU (slower but works).
+  #
+  # FIRST BOOT:
+  #   The entrypoint pulls the llama3 model automatically.
+  #   This downloads ~4.7 GB on first run. Subsequent boots are instant
+  #   because the model is cached in the sentinelx_ollama volume.
+  # ============================================================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: sentinelx_ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - sentinelx_ollama:/root/.ollama
+    # Pull the llama3 model on startup if not already cached
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /bin/ollama serve &
+        sleep 5
+        /bin/ollama pull llama3
+        echo "[SentinelX] Ollama ready with Llama 3 model."
+        wait
+    # Enable NVIDIA GPU passthrough if available
+    # Remove this block if deploying on a CPU-only server
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/tags || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - sentinelx_network
+
+  # ============================================================
+  # SERVICE 3: FastAPI Backend (Central Command Server)
+  # ============================================================
+  # The core application: REST API, WebSocket relay, alert engine,
+  # AI daily report scheduler, and the embedded Cyber Command Web UI.
+  #
+  # Exposed on port 8000 to the LAN so:
+  #   - Employee agents connect via WebSocket at ws://<IP>:8000
+  #   - IT admins access the console at http://<IP>:8000
+  #   - PyQt6 console connects to http://<IP>:8000
+  # ============================================================
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sentinelx_api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      # ---------- Database ----------
+      # Points to the 'db' service via Docker's internal DNS
+      DATABASE_URL: "postgresql+psycopg2://monitoring:monitoring@db:5432/monitoring"
+
+      # ---------- Redis (optional, falls back to in-memory) ----------
+      REDIS_URL: "redis://redis:6379/0"
+
+      # ---------- Security ----------
+      # IMPORTANT: Change this secret before production deployment!
+      JWT_SECRET: "change-me-to-a-64-char-random-string-in-production"
+      JWT_EXPIRE_MINUTES: "480"
+
+      # ---------- AI / LLM ----------
+      # Points to the 'ollama' service via Docker's internal DNS
+      LLM_PROVIDER: "ollama"
+      OLLAMA_BASE_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "llama3"
+
+      # ---------- Daily Report Scheduler ----------
+      # Generate AI productivity summaries at 6:00 PM server time
+      DAILY_REPORT_HOUR: "18"
+      DAILY_REPORT_MINUTE: "0"
+
+      # ---------- Storage ----------
+      STORAGE_ROOT: "/app/storage"
+    volumes:
+      # Persist screenshots across container restarts
+      - sentinelx_storage:/app/storage
+    networks:
+      - sentinelx_network
+
+# ============================================================
+# PERSISTENT VOLUMES
+# ============================================================
+volumes:
+  sentinelx_pgdata:
+    driver: local
+  sentinelx_ollama:
+    driver: local
+  sentinelx_storage:
+    driver: local
+
+# ============================================================
+# INTERNAL NETWORK
+# ============================================================
+# All three services communicate on this bridge network.
+# The 'api' container resolves 'db' and 'ollama' by hostname.
+# ============================================================
+networks:
+  sentinelx_network:
+    driver: bridge

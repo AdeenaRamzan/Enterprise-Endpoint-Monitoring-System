@@ -4,11 +4,11 @@ instance in dev -- see README for connection setup).
 """
 
 import enum
-from datetime import datetime
+from datetime import datetime, date
 
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey,
-    Enum as SAEnum, Text, JSON,
+    Enum as SAEnum, Text, JSON, Float, Date, UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
@@ -160,8 +160,117 @@ class RemoteSession(Base):
     blank_screen_seconds = Column(Integer, default=0)  # cumulative time blanked
 
 
+# ============================================================
+# Productivity Tracking Models (Feature 1, 2, 3)
+# ============================================================
+
+class IdleTimePeriod(Base):
+    """Persists each idle->active cycle. An open record (ended_at IS NULL)
+    means the employee is currently in idle state."""
+    __tablename__ = "idle_time_periods"
+    id = Column(Integer, primary_key=True)
+    employee_id = Column(String, nullable=False, index=True)
+    started_at = Column(DateTime, nullable=False)  # when idle state began
+    ended_at = Column(DateTime, nullable=True)      # when user returned to active (null = still idle)
+    duration_seconds = Column(Float, nullable=True)  # computed on end
+    logged_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AppCategory(Base):
+    """Keyword-to-category mapping for window title classification.
+    The keyword is matched case-insensitively as a substring of the
+    window title. First match wins (ordered by specificity -- longer
+    keywords should be checked first)."""
+    __tablename__ = "app_categories"
+    id = Column(Integer, primary_key=True)
+    keyword = Column(String, nullable=False, unique=True, index=True)
+    category = Column(String, nullable=False)  # Productive | Unproductive | Neutral | Communication
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AppUsageLog(Base):
+    """Each 60-second window title snapshot from the agent, categorized
+    at insert time against the AppCategory table."""
+    __tablename__ = "app_usage_logs"
+    id = Column(Integer, primary_key=True)
+    employee_id = Column(String, nullable=False, index=True)
+    window_title = Column(String, nullable=False)
+    category = Column(String, nullable=False, default="Uncategorized")
+    captured_at = Column(DateTime, nullable=False)
+    logged_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DailyReport(Base):
+    """AI-generated end-of-day productivity summary. One per employee
+    per calendar day; the unique constraint prevents duplicates."""
+    __tablename__ = "daily_reports"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "report_date", name="uq_daily_report_employee_date"),
+    )
+    id = Column(Integer, primary_key=True)
+    employee_id = Column(String, nullable=False, index=True)
+    report_date = Column(Date, nullable=False, index=True)
+    total_active_minutes = Column(Float, default=0.0)
+    total_idle_minutes = Column(Float, default=0.0)
+    productive_minutes = Column(Float, default=0.0)
+    unproductive_minutes = Column(Float, default=0.0)
+    neutral_minutes = Column(Float, default=0.0)
+    communication_minutes = Column(Float, default=0.0)
+    top_apps = Column(JSON, default=list)  # [{"app": "VS Code", "minutes": 120, "category": "Productive"}, ...]
+    ai_summary = Column(Text, nullable=False)  # 2-3 sentence LLM-generated summary
+    productivity_score = Column(Integer, default=0)  # 0-100 score from LLM
+    generated_at = Column(DateTime, default=datetime.utcnow)
+
+
+# ============================================================
+# DB Initialization
+# ============================================================
+
+_DEFAULT_CATEGORIES = [
+    # Productive
+    ("VS Code", "Productive"), ("Visual Studio", "Productive"), ("PyCharm", "Productive"),
+    ("IntelliJ", "Productive"), ("Sublime Text", "Productive"), ("Notepad++", "Productive"),
+    ("Android Studio", "Productive"), ("Eclipse", "Productive"), ("Xcode", "Productive"),
+    ("Terminal", "Productive"), ("PowerShell", "Productive"), ("Command Prompt", "Productive"),
+    ("cmd.exe", "Productive"), ("Git Bash", "Productive"),
+    ("Word", "Productive"), ("Excel", "Productive"), ("PowerPoint", "Productive"),
+    ("Outlook", "Productive"), ("OneNote", "Productive"), ("Notion", "Productive"),
+    ("Jira", "Productive"), ("Confluence", "Productive"), ("GitHub", "Productive"),
+    ("GitLab", "Productive"), ("Bitbucket", "Productive"), ("Postman", "Productive"),
+    ("pgAdmin", "Productive"), ("DBeaver", "Productive"), ("SQL Server", "Productive"),
+    ("Figma", "Productive"), ("Adobe Photoshop", "Productive"), ("Adobe Illustrator", "Productive"),
+    # Communication
+    ("Microsoft Teams", "Communication"), ("Slack", "Communication"), ("Zoom", "Communication"),
+    ("Google Meet", "Communication"), ("Skype", "Communication"), ("Discord", "Communication"),
+    ("WhatsApp", "Communication"), ("Telegram", "Communication"),
+    # Unproductive
+    ("YouTube", "Unproductive"), ("Netflix", "Unproductive"), ("Reddit", "Unproductive"),
+    ("Twitter", "Unproductive"), ("Facebook", "Unproductive"), ("Instagram", "Unproductive"),
+    ("TikTok", "Unproductive"), ("Twitch", "Unproductive"), ("Steam", "Unproductive"),
+    ("Epic Games", "Unproductive"), ("Spotify", "Unproductive"),
+    # Neutral
+    ("Chrome", "Neutral"), ("Firefox", "Neutral"), ("Edge", "Neutral"),
+    ("Safari", "Neutral"), ("File Explorer", "Neutral"), ("Settings", "Neutral"),
+    ("Calculator", "Neutral"), ("Snipping Tool", "Neutral"),
+]
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
+    # Seed default app categories on first run
+    db = SessionLocal()
+    try:
+        existing_count = db.query(AppCategory).count()
+        if existing_count == 0:
+            for keyword, category in _DEFAULT_CATEGORIES:
+                db.add(AppCategory(keyword=keyword, category=category))
+            db.commit()
+            print(f"[DB] Seeded {len(_DEFAULT_CATEGORIES)} default app categories")
+    except Exception as e:
+        db.rollback()
+        print(f"[DB] Category seeding skipped: {e}")
+    finally:
+        db.close()
 
 
 def get_db():

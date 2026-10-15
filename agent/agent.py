@@ -1,32 +1,24 @@
 """
 Full agent: consent gate -> heartbeat thread + remote-session thread +
-screenshot loop, all driven by config.json.
+screenshot loop.
 
-Run:
-    pip install requests mss Pillow websockets --break-system-packages
-    python agent.py
-
-Windows-specific behavior (idle detection via GetLastInputInfo, SendInput,
-SetWindowsHookEx for blank-screen input blocking, GetSystemMetrics for
-resolution) is implemented in idle_tracking.py and remote_control.py with
-ctypes, guarded by `sys.platform == "win32"` checks so this file itself
-runs the same way on any OS. Those Windows code paths have NOT been
-executed on real Windows in this session -- verify there before trusting
-them in production. Everything else here (consent, screenshot capture,
-heartbeat over WebSocket, remote command relay, blank overlay window) has
-been tested against the real backend.
+Compiles via PyInstaller into a standalone .exe with zero external dependencies.
+All server endpoints and configurations are hardcoded constants.
 """
 
 import asyncio
+import ctypes
 import json
 import socket
+import sys
 import threading
 import time
+import traceback
 import webbrowser
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, simpledialog
+from tkinter import messagebox
 
 import requests
 import mss
@@ -36,212 +28,256 @@ from heartbeat_client import start_heartbeat_thread
 from remote_control import run_remote_session, BlankScreenController
 from activity_monitor import start_activity_monitor_threads, ScreenshotBoost
 
-import sys
+# ==============================================================
+# SERVER ENDPOINTS & CONSTANTS (Hardcoded)
+# ==============================================================
+SERVER_IP = "192.168.100.13"
+BACKEND_HTTP_URL = f"http://{SERVER_IP}:8000"
+BACKEND_WS_URL = f"ws://{SERVER_IP}:8000/ws/agent_heartbeat"
 
-if getattr(sys, 'frozen', False):
-    BUNDLE_DIR = Path(getattr(sys, '_MEIPASS', sys.executable))
+EMPLOYEE_ID = socket.gethostname()
+POLICY_VERSION = "v1.0"
+SCREENSHOT_INTERVAL_SECONDS = 10
+BOOSTED_SCREENSHOT_INTERVAL_SECONDS = 3
+HEARTBEAT_INTERVAL_SECONDS = 7
+IDLE_THRESHOLD_SECONDS = 60
+IDLE_STATE_THRESHOLD_SECONDS = 300
+WINDOW_POLL_INTERVAL_SECONDS = 60
+DELETE_AFTER_UPLOAD = True
+
+# Path resolution for executable vs dev mode
+if getattr(sys, "frozen", False):
     EXE_DIR = Path(sys.executable).parent
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", str(EXE_DIR)))
 else:
-    BUNDLE_DIR = Path(__file__).parent
     EXE_DIR = Path(__file__).parent
+    BUNDLE_DIR = Path(__file__).parent
 
-CONFIG_PATH = EXE_DIR / "config.json"
 CONSENT_MARKER = EXE_DIR / ".consent_given"
-DEFAULT_BACKEND_URL = "http://192.168.100.14:8000"
+LOCAL_SCREENSHOT_DIR = EXE_DIR / "screenshots"
 
 
-def load_config():
-    cfg = {}
-    if CONFIG_PATH.exists():
-        try:
-            with open(CONFIG_PATH, "r") as f:
-                cfg = json.load(f)
-        except Exception:
-            cfg = {}
-
-    cfg["backend_url"] = DEFAULT_BACKEND_URL
-    if not cfg.get("employee_id"):
-        cfg["employee_id"] = socket.gethostname()
-    if not cfg.get("policy_version"):
-        cfg["policy_version"] = "v1.0"
-    if not cfg.get("policy_text_path"):
-        cfg["policy_text_path"] = str(BUNDLE_DIR / "monitoring_policy.txt")
-    if not cfg.get("local_screenshot_dir"):
-        cfg["local_screenshot_dir"] = str(EXE_DIR / "screenshots")
-    if "delete_after_upload" not in cfg:
-        cfg["delete_after_upload"] = True
-    if "screenshot_interval_seconds" not in cfg:
-        cfg["screenshot_interval_seconds"] = 10
-    if "heartbeat_interval_seconds" not in cfg:
-        cfg["heartbeat_interval_seconds"] = 7
-    if "idle_threshold_seconds" not in cfg:
-        cfg["idle_threshold_seconds"] = 60
-    return cfg
-
-
-def show_consent_dialog(cfg):
+def show_consent_dialog() -> bool:
+    """Displays a mandatory consent dialog upon first launch.
+    Brings window to top and falls back to native Windows MessageBox if Tkinter fails."""
     if CONSENT_MARKER.exists():
         return True
 
-    accepted = {"value": False}
-    root = tk.Tk()
-    root.title("Monitoring Consent Required")
-    root.geometry("520x440")
-    root.resizable(False, False)
+    try:
+        accepted = {"value": False}
+        root = tk.Tk()
+        root.title("Monitoring Consent Required")
+        root.geometry("520x440")
+        root.resizable(False, False)
+        
+        # Bring to front
+        root.lift()
+        root.attributes("-topmost", True)
+        root.after_idle(root.attributes, "-topmost", False)
+        root.focus_force()
 
-    message = (
-        "This computer will be monitored by the IT department:\n\n"
-        "  •  A screenshot is captured every 10 seconds (more often\n"
-        "     briefly while a messaging app like WhatsApp is in focus)\n"
-        "  •  Active / idle time is tracked\n"
-        "  •  Browser history, USB drive connections, file activity in\n"
-        "     Desktop/Documents/Downloads, and use of flagged apps are\n"
-        "     logged\n"
-        "  •  IT may start a remote screen view or remote control\n"
-        "     session for support, with a visible on-screen indicator\n"
-        "  •  Every access to your data by IT/managers is logged\n\n"
-        "You must click \"I Accept\" to continue installation. If you\n"
-        "click Decline, installation will stop and nothing will be\n"
-        "monitored on this machine."
-    )
-    tk.Label(root, text=message, justify="left", wraplength=480, padx=20, pady=20).pack()
+        message = (
+            "This computer will be monitored by the IT department:\n\n"
+            "  •  A screenshot is captured every 10 seconds (more often\n"
+            "     briefly while a messaging app like WhatsApp is in focus)\n"
+            "  •  Active / idle time is tracked\n"
+            "  •  Browser history, USB drive connections, file activity in\n"
+            "     Desktop/Documents/Downloads, and use of flagged apps are\n"
+            "     logged\n"
+            "  •  IT may start a remote screen view or remote control\n"
+            "     session for support, with a visible on-screen indicator\n"
+            "  •  Every access to your data by IT/managers is logged\n\n"
+            "You must click \"I Accept\" to continue installation. If you\n"
+            "click Decline, installation will stop and nothing will be\n"
+            "monitored on this machine."
+        )
+        tk.Label(root, text=message, justify="left", wraplength=480, padx=20, pady=20).pack()
 
-    def open_policy():
-        policy_path = (BUNDLE_DIR / cfg.get("policy_text_path", "monitoring_policy.txt")).resolve()
-        webbrowser.open(f"file://{policy_path}")
+        def open_policy():
+            policy_path = (BUNDLE_DIR / "monitoring_policy.txt").resolve()
+            if policy_path.exists():
+                webbrowser.open(f"file://{policy_path}")
 
-    tk.Button(root, text="View full company monitoring policy", command=open_policy).pack(pady=(0, 10))
+        tk.Button(root, text="View full company monitoring policy", command=open_policy).pack(pady=(0, 10))
 
-    def on_accept():
-        accepted["value"] = True
-        root.destroy()
+        def on_accept():
+            accepted["value"] = True
+            root.destroy()
 
-    def on_decline():
-        accepted["value"] = False
-        root.destroy()
+        def on_decline():
+            accepted["value"] = False
+            root.destroy()
 
-    btn_frame = tk.Frame(root)
-    btn_frame.pack(pady=10)
-    tk.Button(btn_frame, text="Decline", width=15, command=on_decline).pack(side="left", padx=10)
-    tk.Button(btn_frame, text="I Accept", width=15, command=on_accept, bg="#2e7d32", fg="white").pack(side="left", padx=10)
+        btn_frame = tk.Frame(root)
+        btn_frame.pack(pady=10)
+        tk.Button(btn_frame, text="Decline", width=15, command=on_decline).pack(side="left", padx=10)
+        tk.Button(btn_frame, text="I Accept", width=15, command=on_accept, bg="#2e7d32", fg="white").pack(side="left", padx=10)
 
-    root.protocol("WM_DELETE_WINDOW", on_decline)
-    root.mainloop()
-    return accepted["value"]
+        root.protocol("WM_DELETE_WINDOW", on_decline)
+        root.mainloop()
+        return accepted["value"]
+    except Exception as e:
+        # Fallback to native Win32 dialog if Tkinter encounters display issues
+        if sys.platform == "win32":
+            res = ctypes.windll.user32.MessageBoxW(
+                0,
+                "This computer will be monitored by the IT department:\n\n"
+                "• Screenshots, window titles, idle time, and activity logs will be recorded.\n"
+                "• All access to monitored data is strictly audited.\n\n"
+                "Do you accept and consent to IT monitoring on this computer?",
+                "Monitoring Consent Required",
+                0x24 | 0x10000,  # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND
+            )
+            return res == 6  # IDYES = 6
+        return False
 
 
-def log_consent_to_backend(cfg):
+def add_to_startup(app_name: str = "SentinelX_Agent"):
+    """Register the executable in the Windows Registry Run key for the current user.
+    Ensures the agent launches silently on every user login."""
+    if sys.platform != "win32":
+        return
+    try:
+        import winreg
+        if getattr(sys, "frozen", False):
+            exe_path = f'"{sys.executable}"'
+        else:
+            exe_path = f'"{sys.executable}" "{Path(__file__).resolve()}"'
+
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            0,
+            winreg.KEY_SET_VALUE,
+        )
+        with key:
+            winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, exe_path)
+    except Exception:
+        pass
+
+
+def log_consent_to_backend():
+    """Reports consent to the backend. Retries in background if backend is temporarily unreachable."""
     while True:
         try:
             resp = requests.post(
-                f"{cfg['backend_url']}/consent",
-                data={"employee_id": cfg["employee_id"], "hostname": socket.gethostname(),
-                      "policy_version": cfg.get("policy_version", "v1.0")},
+                f"{BACKEND_HTTP_URL}/consent",
+                data={
+                    "employee_id": EMPLOYEE_ID,
+                    "hostname": socket.gethostname(),
+                    "policy_version": POLICY_VERSION,
+                },
                 timeout=10,
             )
             resp.raise_for_status()
             CONSENT_MARKER.write_text(resp.json()["accepted_at"])
             break
         except requests.exceptions.RequestException as e:
-            server_url = cfg.get("backend_url", "http://127.0.0.1:8000")
-            print(f"[agent error] Could not connect to {server_url}: {e}")
-            root = tk.Tk()
-            root.withdraw()
-            
-            new_ip = simpledialog.askstring(
-                "IT Server Connection Failed",
-                f"Could not connect to IT Server at:\n{server_url}\n\n"
-                "Please enter your IT Server IP Address (e.g. 192.168.100.50):",
-                initialvalue=server_url.replace("http://", "").replace(":8000", "")
-            )
-            if new_ip and new_ip.strip():
-                clean_ip = new_ip.strip()
-                if not clean_ip.startswith("http://"):
-                    clean_ip = f"http://{clean_ip}"
-                if ":8000" not in clean_ip:
-                    clean_ip = f"{clean_ip}:8000"
-                cfg["backend_url"] = clean_ip
-                try:
-                    with open(CONFIG_PATH, "w") as f:
-                        json.dump(cfg, f, indent=2)
-                except Exception:
-                    pass
-            else:
-                sys.exit(1)
+            print(f"[agent] Connecting to {BACKEND_HTTP_URL}: {e}. Retrying in 5s...")
+            time.sleep(5)
 
 
-def start_remote_session_thread(cfg):
+def start_remote_session_thread():
     blank_controller = BlankScreenController()
 
     def _run():
-        asyncio.run(run_remote_session(cfg["employee_id"], cfg["backend_url"], blank_controller))
+        asyncio.run(run_remote_session(EMPLOYEE_ID, BACKEND_HTTP_URL, blank_controller))
 
     threading.Thread(target=_run, daemon=True).start()
 
 
-def capture_and_upload_loop(cfg, screenshot_boost: ScreenshotBoost = None):
-    local_dir = Path(cfg["local_screenshot_dir"])
+def capture_and_upload_loop(screenshot_boost: ScreenshotBoost = None):
+    local_dir = Path(LOCAL_SCREENSHOT_DIR)
     local_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[agent] monitoring active for {cfg['employee_id']}. Ctrl+C to stop.")
+    print(f"[agent] monitoring active for {EMPLOYEE_ID}. Backend: {BACKEND_HTTP_URL}")
 
-    normal_interval = cfg["screenshot_interval_seconds"]
-    boosted_interval = cfg.get("boosted_screenshot_interval_seconds", 3)
+    while True:
+        try:
+            with mss.mss() as sct:
+                monitor = sct.monitors[0]
+                while True:
+                    captured_at = datetime.utcnow().isoformat()
+                    safe_ts = captured_at.replace(":", "-")
+                    local_path = local_dir / f"{safe_ts}.png"
 
-    with mss.mss() as sct:
-        monitor = sct.monitors[0]
-        while True:
-            captured_at = datetime.utcnow().isoformat()
-            safe_ts = captured_at.replace(":", "-")
-            local_path = local_dir / f"{safe_ts}.png"
+                    try:
+                        img = sct.grab(monitor)
+                        mss.tools.to_png(img.rgb, img.size, output=str(local_path))
 
-            img = sct.grab(monitor)
-            mss.tools.to_png(img.rgb, img.size, output=str(local_path))
+                        with open(local_path, "rb") as f:
+                            resp = requests.post(
+                                f"{BACKEND_HTTP_URL}/upload_screenshot",
+                                data={"employee_id": EMPLOYEE_ID, "captured_at": captured_at},
+                                files={"file": (local_path.name, f, "image/png")},
+                                timeout=15,
+                            )
+                        if resp.status_code == 200 and DELETE_AFTER_UPLOAD:
+                            local_path.unlink(missing_ok=True)
+                        else:
+                            print(f"[agent] upload failed ({resp.status_code}), keeping local copy")
+                    except requests.RequestException as e:
+                        print(f"[agent] backend unreachable, keeping local copy: {e}")
+                    except Exception as capture_err:
+                        # Handles lock screen, display sleep, or resolution changes without crashing
+                        print(f"[agent] screen capture paused (display sleeping or locked): {capture_err}")
 
-            try:
-                with open(local_path, "rb") as f:
-                    resp = requests.post(
-                        f"{cfg['backend_url']}/upload_screenshot",
-                        data={"employee_id": cfg["employee_id"], "captured_at": captured_at},
-                        files={"file": (local_path.name, f, "image/png")},
-                        timeout=15,
+                    interval = (
+                        BOOSTED_SCREENSHOT_INTERVAL_SECONDS
+                        if (screenshot_boost and screenshot_boost.is_active())
+                        else SCREENSHOT_INTERVAL_SECONDS
                     )
-                if resp.status_code == 200 and cfg.get("delete_after_upload", True):
-                    local_path.unlink()
-                else:
-                    print(f"[agent] upload failed ({resp.status_code}), keeping local copy")
-            except requests.RequestException as e:
-                print(f"[agent] backend unreachable, keeping local copy: {e}")
-
-            # Boosted while a flagged messaging app (WhatsApp etc.) has
-            # recently had focus -- see activity_monitor.flagged_app_loop.
-            # This is the mechanism for "see what was sent" without a
-            # system-wide keylogger; screenshots are already fully
-            # consented to, this just takes more of them, briefly.
-            interval = boosted_interval if (screenshot_boost and screenshot_boost.is_active()) else normal_interval
-            time.sleep(interval)
+                    time.sleep(interval)
+        except Exception as e:
+            # Recreate mss instance if display context reset (e.g. waking from sleep)
+            print(f"[agent] display context reset ({e}). Re-initializing in 5s...")
+            time.sleep(5)
 
 
 def main():
-    cfg = load_config()
-
-    if not show_consent_dialog(cfg):
-        messagebox.showinfo("Installation Stopped", "You declined. No monitoring will occur on this machine.")
-        return
-
-    log_consent_to_backend(cfg)
-
-    start_heartbeat_thread(cfg["employee_id"], cfg["backend_url"],
-                            interval_seconds=cfg.get("heartbeat_interval_seconds", 7),
-                            idle_threshold_seconds=cfg.get("idle_threshold_seconds", 60))
-    start_remote_session_thread(cfg)
-
-    screenshot_boost = ScreenshotBoost()
-    start_activity_monitor_threads(cfg["employee_id"], cfg["backend_url"], screenshot_boost)
-
     try:
-        capture_and_upload_loop(cfg, screenshot_boost)
-    except KeyboardInterrupt:
-        print("\n[agent] stopped.")
+        first_time = not CONSENT_MARKER.exists()
+
+        if not show_consent_dialog():
+            if sys.platform == "win32":
+                ctypes.windll.user32.MessageBoxW(
+                    0,
+                    "Monitoring consent was declined. Installation cancelled.",
+                    "SentinelX Agent",
+                    0x40 | 0x10000,
+                )
+            return
+
+        add_to_startup()
+        log_consent_to_backend()
+
+        start_heartbeat_thread(
+            EMPLOYEE_ID,
+            BACKEND_HTTP_URL,
+            interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+            idle_threshold_seconds=IDLE_THRESHOLD_SECONDS,
+            idle_state_threshold_seconds=IDLE_STATE_THRESHOLD_SECONDS,
+            window_poll_interval_seconds=WINDOW_POLL_INTERVAL_SECONDS,
+        )
+        start_remote_session_thread()
+
+        screenshot_boost = ScreenshotBoost()
+        start_activity_monitor_threads(EMPLOYEE_ID, BACKEND_HTTP_URL, screenshot_boost)
+
+        capture_and_upload_loop(screenshot_boost)
+    except Exception as e:
+        err_msg = traceback.format_exc()
+        try:
+            with open(EXE_DIR / "agent_error.log", "w", encoding="utf-8") as f:
+                f.write(err_msg)
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"SentinelX Agent encountered an error:\n\n{e}\n\nCheck agent_error.log for details.",
+                "SentinelX Agent Error",
+                0x10 | 0x10000,
+            )
 
 
 if __name__ == "__main__":
