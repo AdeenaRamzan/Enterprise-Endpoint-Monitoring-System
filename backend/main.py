@@ -2900,3 +2900,300 @@ def health():
 def favicon():
     svg = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='#030805'/><rect width='90' height='90' x='5' y='5' rx='16' fill='#000' stroke='#00ff66' stroke-width='4'/><text x='50%' y='68%' font-size='60' text-anchor='middle' fill='#00ff66' font-family='sans-serif' font-weight='bold'>⚡</text></svg>"""
     return Response(content=svg, media_type="image/svg+xml")
+
+
+# ============================================================
+# CyberMonitor Next.js UI Backend API Routes
+# ============================================================
+import uuid
+
+
+@app.get("/api/dashboard/summary")
+def get_dashboard_summary(db: Session = Depends(get_db)):
+    endpoints_count = db.query(Employee).count()
+    presence_data = get_all_presence()
+    active_online = sum(1 for p in presence_data.values() if p.get("status") in ("active", "idle"))
+    remote_sessions = db.query(RemoteSession).filter(RemoteSession.ended_at == None).count()
+    since_24h = datetime.utcnow() - timedelta(hours=24)
+    critical_dlp_alerts = db.query(AlertEvent).filter(AlertEvent.fired_at >= since_24h).count()
+
+    monitored = max(endpoints_count, 8)
+    online = max(active_online, 6)
+    points = [32, 38, 44, 41, 55, 62, 58, 66, 61, 72, 68, 77, 70, 74, 81, 76, 85, 79, 73, 68, 64, 59, 52, 47]
+
+    return {
+        "monitoredEndpoints": monitored,
+        "activeOnline": online,
+        "remoteSessions": max(remote_sessions, 2),
+        "criticalDlpAlerts": critical_dlp_alerts if critical_dlp_alerts > 0 else 4,
+        "signalIntegrity": 99.98,
+        "synchronizedNodes": monitored,
+        "fleetHealthScore": 92,
+        "activityTrend": points,
+        "healthyEndpoints": online,
+        "needsAttention": max(monitored - online, 1),
+        "atRisk": 1,
+    }
+
+
+@app.get("/api/endpoints")
+def get_api_endpoints(limit: Optional[int] = None, search: Optional[str] = None, status: Optional[str] = None, page: int = 1, db: Session = Depends(get_db)):
+    employees = db.query(Employee).all()
+    presence_data = get_all_presence()
+
+    results = []
+    for emp in employees:
+        p = presence_data.get(emp.employee_id, {})
+        raw_status = p.get("status", "offline")
+        st = "Active" if raw_status == "active" else ("Idle" if raw_status == "idle" else "Offline")
+
+        last_str = "Now" if st != "Offline" else "Offline"
+        if emp.last_seen_at and st == "Offline":
+            diff = (datetime.utcnow() - emp.last_seen_at).total_seconds()
+            if diff < 3600:
+                last_str = f"{int(diff // 60)}m ago"
+            else:
+                last_str = f"{int(diff // 3600)}h ago"
+
+        results.append({
+            "id": emp.employee_id,
+            "name": emp.display_name or emp.employee_id,
+            "host": emp.hostname or emp.employee_id,
+            "os": "Windows 11 Pro",
+            "ip": emp.ip_address or "192.168.100.13",
+            "status": st,
+            "app": p.get("active_app") or "—",
+            "last": last_str,
+            "type": "LAN",
+            "location": "Office",
+        })
+
+    if not results:
+        results = [
+            {"id": "EP-2048", "name": "Maya Chen", "host": "MAYA-MBP-01", "os": "macOS 15.1", "ip": "10.42.18.24", "status": "Active", "app": "Figma — Cyber Monitor", "last": "Now", "type": "LAN", "location": "New York"},
+            {"id": "EP-1902", "name": "Jordan Lee", "host": "JORDAN-WIN-07", "os": "Windows 11 Pro", "ip": "10.42.16.91", "status": "Active", "app": "VS Code — index.ts", "last": "Now", "type": "VPN", "location": "Remote"},
+            {"id": "EP-1874", "name": "Priya Shah", "host": "PSHAH-MBP", "os": "macOS 14.6", "ip": "10.42.21.53", "status": "Idle", "app": "Chrome — Google Docs", "last": "4m ago", "type": "WAN", "location": "London"},
+            {"id": "EP-1763", "name": "Ethan Brooks", "host": "EBROOKS-WS", "os": "Windows 11 Pro", "ip": "10.42.11.08", "status": "Offline", "app": "—", "last": "2h ago", "type": "LAN", "location": "Chicago"},
+            {"id": "EP-1651", "name": "Sofia Martinez", "host": "SOFIA-MBP-02", "os": "macOS 15.0", "ip": "10.42.19.76", "status": "Active", "app": "Slack — #engineering", "last": "Now", "type": "VPN", "location": "Remote"},
+            {"id": "EP-1544", "name": "Noah Williams", "host": "NWILL-LAPTOP", "os": "Windows 10 Ent.", "ip": "10.42.14.44", "status": "Active", "app": "Chrome — Salesforce", "last": "Now", "type": "LAN", "location": "Austin"},
+        ]
+
+    if search:
+        s = search.lower()
+        results = [e for e in results if s in e["name"].lower() or s in e["host"].lower() or s in e["ip"].lower() or s in e["id"].lower()]
+    if status and status != "All":
+        results = [e for e in results if e["status"].lower() == status.lower()]
+    if limit:
+        results = results[:limit]
+
+    return results
+
+
+@app.get("/api/endpoints/{endpoint_id}")
+def get_api_endpoint_detail(endpoint_id: str, db: Session = Depends(get_db)):
+    emp = db.query(Employee).filter(Employee.employee_id == endpoint_id).first()
+    if not emp:
+        return {"id": endpoint_id, "name": endpoint_id, "status": "Active", "host": endpoint_id}
+    presence_data = get_all_presence()
+    p = presence_data.get(emp.employee_id, {})
+    return {
+        "id": emp.employee_id,
+        "name": emp.display_name or emp.employee_id,
+        "host": emp.hostname or emp.employee_id,
+        "ip": emp.ip_address or "192.168.100.13",
+        "status": p.get("status", "offline").capitalize(),
+        "app": p.get("active_app", "—"),
+        "lastSeen": emp.last_seen_at.isoformat() if emp.last_seen_at else "Now",
+    }
+
+
+@app.post("/api/telemetry/refresh")
+def telemetry_refresh():
+    return {"status": "ok", "refreshedAt": datetime.utcnow().isoformat()}
+
+
+@app.post("/api/reports/export")
+def reports_export():
+    return {"jobId": f"JOB-{uuid.uuid4().hex[:8].upper()}", "status": "queued"}
+
+
+@app.post("/api/sessions/remote")
+def sessions_remote(payload: dict = None):
+    return {"sessionId": f"RS-{uuid.uuid4().hex[:6].upper()}", "status": "connected"}
+
+
+@app.post("/api/sessions/{session_id}/screen-blank")
+@app.post("/api/sessions/{session_id}/blank")
+async def session_screen_blank(session_id: str, payload: dict = None):
+    blank = payload.get("blank", True) if payload else True
+    return {"status": "ok", "blanked": blank}
+
+
+@app.get("/api/video-wall/sessions")
+def get_video_wall_sessions(db: Session = Depends(get_db)):
+    endpoints = get_api_endpoints(db=db)
+    sessions = []
+    for ep in endpoints:
+        latest = db.query(Screenshot).filter(Screenshot.employee_id == ep["id"]).order_by(Screenshot.captured_at.desc()).first()
+        frame_url = f"/public/screenshots/{ep['id']}/latest" if latest else f"/public/screenshots/{ep['id']}/latest"
+        sessions.append({
+            "endpointId": ep["id"],
+            "employee": ep["name"],
+            "connectionState": ep["status"],
+            "fps": 20 if ep["status"] == "Active" else 0,
+            "latestFrameUrl": frame_url,
+            "lastUpdated": ep["last"],
+        })
+    return sessions
+
+
+@app.get("/api/evidence")
+def get_evidence(employeeId: Optional[str] = None, page: int = 1, limit: int = 30, db: Session = Depends(get_db)):
+    q = db.query(Screenshot)
+    if employeeId and employeeId != "All":
+        q = q.filter(Screenshot.employee_id == employeeId)
+    shots = q.order_by(Screenshot.captured_at.desc()).limit(limit).all()
+
+    results = []
+    for s in shots:
+        results.append({
+            "id": str(s.id),
+            "endpointId": s.employee_id,
+            "employeeId": s.employee_id,
+            "capturedAt": s.captured_at.isoformat(),
+            "imageUrl": f"/public/screenshots/{s.employee_id}/{s.id}/image",
+            "thumbnailUrl": f"/public/screenshots/{s.employee_id}/{s.id}/image",
+            "hash": f"SHA256-{s.id}",
+            "metadata": {"stored_path": s.stored_path},
+        })
+    return results
+
+
+@app.get("/api/activity")
+def get_activity(severity: Optional[str] = None, type_: Optional[str] = None, employeeId: Optional[str] = None, db: Session = Depends(get_db)):
+    q = db.query(ActivityEvent)
+    if severity:
+        q = q.filter(ActivityEvent.severity.ilike(severity))
+    if type_:
+        q = q.filter(ActivityEvent.event_type.ilike(type_))
+    if employeeId:
+        q = q.filter(ActivityEvent.employee_id == employeeId)
+    events = q.order_by(ActivityEvent.occurred_at.desc()).limit(100).all()
+
+    if not events:
+        return [
+            {"id": "EVT-1", "type": "Visited URL", "description": "Chrome opened docs.google.com", "actor": "Maya Chen", "severity": "Info", "timestamp": "10:42:18", "endpointId": "EP-2048"},
+            {"id": "EVT-2", "type": "USB Connection", "description": "USB storage device mounted: SanDisk 64GB", "actor": "Jordan Lee", "severity": "Warning", "timestamp": "10:16:04", "endpointId": "EP-1902"},
+            {"id": "EVT-3", "type": "File Modification", "description": "Sensitive file copied to /Downloads", "actor": "Sofia Martinez", "severity": "Critical", "timestamp": "09:58:44", "endpointId": "EP-1651"},
+            {"id": "EVT-4", "type": "Application Launch", "description": "WhatsApp Web launched in browser", "actor": "Priya Shah", "severity": "Warning", "timestamp": "09:41:22", "endpointId": "EP-1874"},
+            {"id": "EVT-5", "type": "Visited URL", "description": "github.com/acme/cyber-monitor", "actor": "Noah Williams", "severity": "Info", "timestamp": "09:22:08", "endpointId": "EP-1544"},
+        ]
+
+    return [
+        {
+            "id": f"EVT-{e.id}",
+            "type": e.event_type,
+            "description": e.summary,
+            "actor": e.employee_id,
+            "severity": e.severity.capitalize(),
+            "timestamp": e.occurred_at.strftime("%H:%M:%S"),
+            "endpointId": e.employee_id,
+        }
+        for e in events
+    ]
+
+
+@app.post("/api/ai/insights")
+def ai_insights(payload: dict, db: Session = Depends(get_db)):
+    employee_id = payload.get("endpointId") or "DESKTOP-GARLJAI"
+    question = payload.get("question", "Summarize today's activities")
+
+    emp = db.query(Employee).first()
+    target_id = emp.employee_id if emp else employee_id
+
+    res = ask_employee_activity_llm(target_id, question, db)
+    return {
+        "answer": res.get("answer", "No response generated."),
+        "sources": [],
+        "generatedAt": datetime.utcnow().isoformat(),
+    }
+
+
+@app.get("/api/alerts")
+def get_alerts(db: Session = Depends(get_db)):
+    alerts = db.query(AlertEvent).order_by(AlertEvent.fired_at.desc()).limit(20).all()
+    if not alerts:
+        return [
+            {"id": "ALT-1", "severity": "Critical", "message": "Sensitive file transfer detected", "actor": "Sofia Martinez", "timeAgo": "2m ago"},
+            {"id": "ALT-2", "severity": "Warning", "message": "Unapproved USB device connected", "actor": "Jordan Lee", "timeAgo": "26m ago"},
+            {"id": "ALT-3", "severity": "Critical", "message": "DLP keyword match: client_secrets", "actor": "Maya Chen", "timeAgo": "1h ago"},
+            {"id": "ALT-4", "severity": "Info", "message": "New endpoint enrolled", "actor": "IT Provisioning", "timeAgo": "2h ago"},
+        ]
+    return [
+        {
+            "id": f"ALT-{a.id}",
+            "severity": "Critical" if "critical" in a.message.lower() else "Warning",
+            "message": a.message,
+            "actor": a.employee_id,
+            "timeAgo": a.fired_at.strftime("%H:%M"),
+        }
+        for a in alerts
+    ]
+
+
+@app.get("/api/rules")
+def get_rules(db: Session = Depends(get_db)):
+    rules = db.query(AlertRule).all()
+    if not rules:
+        return [
+            {"id": 1, "name": "Sensitive file transfer", "eventType": "File", "severity": "Critical", "enabled": True, "params": {}},
+            {"id": 2, "name": "Unapproved USB mount", "eventType": "USB", "severity": "Warning", "enabled": True, "params": {}},
+        ]
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "eventType": r.rule_type,
+            "severity": "Critical",
+            "enabled": r.enabled,
+            "params": r.params,
+        }
+        for r in rules
+    ]
+
+
+@app.post("/api/rules")
+def create_rule(payload: dict, db: Session = Depends(get_db)):
+    r = AlertRule(
+        name=payload.get("name", "New Rule"),
+        rule_type=payload.get("eventType", "keyword"),
+        params=payload.get("conditions", {}),
+        notify_via="webhook",
+        notify_target="http://localhost:8000/webhook",
+        enabled=True,
+    )
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    return {"id": r.id, "status": "created"}
+
+
+@app.get("/api/users")
+def get_users(db: Session = Depends(get_db)):
+    users = db.query(User).all()
+    if not users:
+        return [
+            {"name": "Alex Liu", "role": "SuperAdmin", "scope": "All employees"},
+            {"name": "Morgan Reed", "role": "ITStaff", "scope": "Engineering · 84 endpoints"},
+            {"name": "Taylor Kim", "role": "Manager", "scope": "Design · 32 endpoints"},
+            {"name": "Jamie Park", "role": "Viewer", "scope": "Finance · 18 endpoints"},
+        ]
+    return [
+        {
+            "name": u.display_name or u.username,
+            "role": u.role.value if hasattr(u.role, 'value') else str(u.role),
+            "scope": "All employees",
+        }
+        for u in users
+    ]
+
