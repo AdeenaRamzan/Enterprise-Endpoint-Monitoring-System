@@ -1,7 +1,7 @@
 <div align="center">
 
-# 🛡️ CyberSentinel EDR & DLP Platform
-### Enterprise Endpoint Detection, Response, Data Loss Prevention & Remote Command Console
+# 🛡️ Cyber Monitor // Enterprise Command Console
+### Endpoint Detection, Live Telemetry, DLP & Remote Command Platform
 
 [![Architecture](https://img.shields.io/badge/Architecture-Enterprise_EDR-00ff66.svg?style=for-the-badge&logo=shield)](README.md)
 [![Platform](https://img.shields.io/badge/Platform-Windows_10_%2F_11-00f3ff.svg?style=for-the-badge&logo=windows)](README.md)
@@ -17,7 +17,7 @@
 ---
 
 ### 🖥️ Central Command Console Preview
-![CyberSentinel Central Command Console](1.png)
+![Cyber Monitor Central Command Console](1.png)
 *Central Command Dashboard displaying active endpoint status, real-time statistics, IP network audits, and system health.*
 
 </div>
@@ -26,7 +26,7 @@
 
 > [!IMPORTANT]
 > ### 🔒 Enterprise Showcase & Portfolio Demonstration
-> This repository serves as a **public architectural demonstration and portfolio showcase** of the **CyberSentinel EDR & DLP Platform**.
+> This repository serves as a **public architectural demonstration and portfolio showcase** of the **Cyber Monitor Platform**.
 > 
 > The core production source code (including autonomous Windows agent binary builders, Win32 DPI input injection, kernel-level activity listeners, and FastAPI relay microservices) is maintained in a private repository for security and intellectual property protection.
 > 
