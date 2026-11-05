@@ -19,6 +19,7 @@ from auth import (
     create_agent_token,
     decode_agent_token,
     decode_token,
+    get_current_user,
     hash_password,
     login_is_locked,
     needs_rehash,
@@ -27,6 +28,7 @@ from auth import (
     require_gallery,
     require_it,
     require_read,
+    validate_password_strength,
     verify_password,
     visible_employee_ids,
 )
@@ -63,7 +65,9 @@ from models import (
     Screenshot,
     User,
     get_db,
+    get_setting,
     init_db,
+    set_setting,
 )
 from presence import get_all_presence, get_presence, update_presence
 from pydantic import BaseModel, Field
@@ -203,10 +207,10 @@ async def startup():
 
 # ---------- Auth ----------
 
-@app.post("/auth/login")
-def login(request: Request, form: OAuth2PasswordRequestForm = Depends(),
-          db: Session = Depends(get_db)):
-    username = form.username
+def _do_login(db: Session, username: str, password: str, request: Request) -> dict:
+    """Shared login core: lockout, verify, audit, transparent rehash, token.
+    Used by both the form endpoint (/auth/login) and the JSON endpoint the
+    web console calls (/api/auth/login)."""
     locked, remaining = login_is_locked(username)
     if locked:
         log_event(db, actor_username=username, actor_role="anonymous",
@@ -216,7 +220,7 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(),
             detail=f"Account locked after too many failed attempts. Try again in {remaining}s.",
         )
     user = db.query(User).filter(User.username == username, User.active == True).first()  # noqa: E712
-    if not user or not verify_password(form.password, user.password_hash):
+    if not user or not verify_password(password, user.password_hash):
         record_login_failure(username)
         log_event(db, actor_username=username, actor_role="anonymous",
                   action="login_failed", request=request)
@@ -226,11 +230,89 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(),
     log_audit(db, user, "login", request=request)
     # Transparently upgrade legacy bcrypt / weaker argon2 hashes on success.
     if needs_rehash(user.password_hash):
-        user.password_hash = hash_password(form.password)
+        user.password_hash = hash_password(password)
         db.commit()
 
-    token = create_access_token(user)
-    return {"access_token": token, "token_type": "bearer", "role": user.role.value, "display_name": user.display_name}
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer",
+        "role": user.role.value,
+        "display_name": user.display_name,
+    }
+
+
+@app.post("/auth/login")
+def login(request: Request, form: OAuth2PasswordRequestForm = Depends(),
+          db: Session = Depends(get_db)):
+    return _do_login(db, form.username, form.password, request)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@app.post("/api/auth/login")
+def api_login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """JSON login for the web console (same core as /auth/login)."""
+    return _do_login(db, body.username, body.password, request)
+
+
+@app.get("/api/auth/me")
+def api_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {
+        "username": user.username,
+        "role": user.role.value,
+        "display_name": user.display_name,
+        "org_name": get_setting(db, "org_name", "Cyber Monitor"),
+    }
+
+
+# ---------- First-run setup wizard (Phase 1.7) ----------
+
+class OwnerSetupRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+    display_name: str = Field(default="Owner", max_length=128)
+    org_name: str = Field(default="Cyber Monitor", min_length=1, max_length=128)
+
+
+def _owner_exists(db: Session) -> bool:
+    return db.query(User).filter(User.role == Role.SUPERADMIN).first() is not None
+
+
+@app.get("/api/setup/status")
+def setup_status(db: Session = Depends(get_db)):
+    """Public: tells the console whether first-run setup is required."""
+    return {
+        "needs_setup": not _owner_exists(db),
+        "org_name": get_setting(db, "org_name", "Cyber Monitor"),
+    }
+
+
+@app.post("/api/setup/owner")
+def setup_owner(body: OwnerSetupRequest, request: Request, db: Session = Depends(get_db)):
+    """Public ONLY until an Owner exists: creates the first Owner (SuperAdmin)
+    and sets the org name. Refused once an Owner exists. No default creds."""
+    if _owner_exists(db):
+        raise HTTPException(status_code=403, detail="Setup already completed")
+    problems = validate_password_strength(body.password)
+    if problems:
+        raise HTTPException(status_code=400, detail="Password must contain " + ", ".join(problems))
+    if db.query(User).filter(User.username == body.username).first():
+        raise HTTPException(status_code=409, detail="Username already taken")
+
+    owner = User(
+        username=body.username,
+        password_hash=hash_password(body.password),
+        role=Role.SUPERADMIN,
+        display_name=body.display_name or "Owner",
+    )
+    db.add(owner)
+    db.commit()
+    set_setting(db, "org_name", body.org_name)
+    log_audit(db, owner, "setup_owner_created", detail={"org_name": body.org_name}, request=request)
+    return _do_login(db, body.username, body.password, request)
 
 
 # ---------- Agent enrollment & tokens (Phase 1.3) ----------
@@ -3267,10 +3349,11 @@ import uuid
 
 
 @app.get("/api/dashboard/summary")
-def get_dashboard_summary(db: Session = Depends(get_db)):
-    endpoints_count = db.query(Employee).count()
-    presence_data = get_all_presence()
-    active_online = sum(1 for p in presence_data.values() if p.get("status") in ("active", "idle"))
+def get_dashboard_summary(user: User = Depends(require_read), db: Session = Depends(get_db)):
+    employees = db.query(Employee).all()
+    endpoints_count = len(employees)
+    presence_data = get_all_presence([e.employee_id for e in employees])
+    active_online = sum(1 for p in presence_data if p.get("status") in ("active", "idle"))
     remote_sessions = db.query(RemoteSession).filter(RemoteSession.ended_at == None).count()
     since_24h = datetime.utcnow() - timedelta(hours=24)
     critical_dlp_alerts = db.query(AlertEvent).filter(AlertEvent.fired_at >= since_24h).count()
@@ -3295,7 +3378,7 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
 
 
 @app.get("/api/endpoints")
-def get_api_endpoints(limit: int | None = None, search: str | None = None, status: str | None = None, page: int = 1, db: Session = Depends(get_db)):
+def get_api_endpoints(limit: int | None = None, search: str | None = None, status: str | None = None, page: int = 1, user: User = Depends(require_read), db: Session = Depends(get_db)):
     employees = db.query(Employee).all()
     presence_data = get_all_presence()
 
@@ -3348,7 +3431,7 @@ def get_api_endpoints(limit: int | None = None, search: str | None = None, statu
 
 
 @app.get("/api/endpoints/{endpoint_id}")
-def get_api_endpoint_detail(endpoint_id: str, db: Session = Depends(get_db)):
+def get_api_endpoint_detail(endpoint_id: str, user: User = Depends(require_read), db: Session = Depends(get_db)):
     emp = db.query(Employee).filter(Employee.employee_id == endpoint_id).first()
     if not emp:
         return {"id": endpoint_id, "name": endpoint_id, "status": "Active", "host": endpoint_id}
@@ -3366,29 +3449,37 @@ def get_api_endpoint_detail(endpoint_id: str, db: Session = Depends(get_db)):
 
 
 @app.post("/api/telemetry/refresh")
-def telemetry_refresh():
+def telemetry_refresh(user: User = Depends(require_read)):
     return {"status": "ok", "refreshedAt": datetime.utcnow().isoformat()}
 
 
 @app.post("/api/reports/export")
-def reports_export():
+def reports_export(request: Request, user: User = Depends(require_it),
+                   db: Session = Depends(get_db)):
+    log_audit(db, user, "export_report", request=request)
     return {"jobId": f"JOB-{uuid.uuid4().hex[:8].upper()}", "status": "queued"}
 
 
 @app.post("/api/sessions/remote")
-def sessions_remote(payload: dict = None):
+def sessions_remote(request: Request, payload: dict = None,
+                    user: User = Depends(require_it), db: Session = Depends(get_db)):
+    log_audit(db, user, "remote_session_start",
+              detail={"endpoint": (payload or {}).get("endpointId")}, request=request)
     return {"sessionId": f"RS-{uuid.uuid4().hex[:6].upper()}", "status": "connected"}
 
 
 @app.post("/api/sessions/{session_id}/screen-blank")
 @app.post("/api/sessions/{session_id}/blank")
-async def session_screen_blank(session_id: str, payload: dict = None):
+async def session_screen_blank(session_id: str, request: Request, payload: dict = None,
+                               user: User = Depends(require_it), db: Session = Depends(get_db)):
     blank = payload.get("blank", True) if payload else True
+    log_audit(db, user, "remote_blank_screen",
+              detail={"session_id": session_id, "blank": blank}, request=request)
     return {"status": "ok", "blanked": blank}
 
 
 @app.get("/api/video-wall/sessions")
-def get_video_wall_sessions(db: Session = Depends(get_db)):
+def get_video_wall_sessions(user: User = Depends(require_read), db: Session = Depends(get_db)):
     endpoints = get_api_endpoints(db=db)
     sessions = []
     for ep in endpoints:
@@ -3406,7 +3497,7 @@ def get_video_wall_sessions(db: Session = Depends(get_db)):
 
 
 @app.get("/api/evidence")
-def get_evidence(employeeId: str | None = None, page: int = 1, limit: int = 30, db: Session = Depends(get_db)):
+def get_evidence(employeeId: str | None = None, page: int = 1, limit: int = 30, user: User = Depends(require_gallery), db: Session = Depends(get_db)):
     q = db.query(Screenshot)
     if employeeId and employeeId != "All":
         q = q.filter(Screenshot.employee_id == employeeId)
@@ -3428,7 +3519,7 @@ def get_evidence(employeeId: str | None = None, page: int = 1, limit: int = 30, 
 
 
 @app.get("/api/activity")
-def get_activity(severity: str | None = None, type_: str | None = None, employeeId: str | None = None, db: Session = Depends(get_db)):
+def get_activity(severity: str | None = None, type_: str | None = None, employeeId: str | None = None, user: User = Depends(require_read), db: Session = Depends(get_db)):
     q = db.query(ActivityEvent)
     if severity:
         q = q.filter(ActivityEvent.severity.ilike(severity))
@@ -3462,7 +3553,7 @@ def get_activity(severity: str | None = None, type_: str | None = None, employee
 
 
 @app.post("/api/ai/insights")
-def ai_insights(payload: dict, db: Session = Depends(get_db)):
+def ai_insights(payload: dict, user: User = Depends(require_read), db: Session = Depends(get_db)):
     employee_id = payload.get("endpointId") or "DESKTOP-GARLJAI"
     question = payload.get("question", "Summarize today's activities")
 
@@ -3478,7 +3569,7 @@ def ai_insights(payload: dict, db: Session = Depends(get_db)):
 
 
 @app.get("/api/alerts")
-def get_alerts(db: Session = Depends(get_db)):
+def get_alerts(user: User = Depends(require_read), db: Session = Depends(get_db)):
     alerts = db.query(AlertEvent).order_by(AlertEvent.fired_at.desc()).limit(20).all()
     if not alerts:
         return [
@@ -3500,7 +3591,7 @@ def get_alerts(db: Session = Depends(get_db)):
 
 
 @app.get("/api/rules")
-def get_rules(db: Session = Depends(get_db)):
+def get_rules(user: User = Depends(require_read), db: Session = Depends(get_db)):
     rules = db.query(AlertRule).all()
     if not rules:
         return [
@@ -3521,7 +3612,8 @@ def get_rules(db: Session = Depends(get_db)):
 
 
 @app.post("/api/rules")
-def create_rule(payload: dict, db: Session = Depends(get_db)):
+def create_rule(payload: dict, request: Request,
+                user: User = Depends(require_it), db: Session = Depends(get_db)):
     r = AlertRule(
         name=payload.get("name", "New Rule"),
         rule_type=payload.get("eventType", "keyword"),
@@ -3533,11 +3625,13 @@ def create_rule(payload: dict, db: Session = Depends(get_db)):
     db.add(r)
     db.commit()
     db.refresh(r)
+    log_audit(db, user, "create_alert_rule", detail={"rule_id": r.id, "name": r.name},
+              request=request)
     return {"id": r.id, "status": "created"}
 
 
 @app.get("/api/users")
-def get_users(db: Session = Depends(get_db)):
+def get_users(user: User = Depends(require_admin), db: Session = Depends(get_db)):
     users = db.query(User).all()
     if not users:
         return [

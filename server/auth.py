@@ -38,6 +38,21 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
+def validate_password_strength(password: str) -> list[str]:
+    """Return a list of problems (empty = acceptable). Used by the first-run
+    wizard and any password change (Phase 1.7)."""
+    problems = []
+    if len(password) < 12:
+        problems.append("at least 12 characters")
+    if not any(c.islower() for c in password):
+        problems.append("a lowercase letter")
+    if not any(c.isupper() for c in password):
+        problems.append("an uppercase letter")
+    if not any(c.isdigit() for c in password):
+        problems.append("a digit")
+    return problems
+
+
 def needs_rehash(password_hash: str) -> bool:
     """True if the stored hash should be upgraded to current argon2 params
     (also true for any legacy bcrypt hash)."""

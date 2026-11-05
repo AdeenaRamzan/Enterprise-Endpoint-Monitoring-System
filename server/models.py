@@ -278,6 +278,30 @@ class Agent(Base):
     revoked = Column(Boolean, default=False, index=True)
 
 
+class AppSetting(Base):
+    """Simple key/value store for admin-editable settings (org name, branding,
+    and later consent/notice text — Phase 1.7 / 8.3). Kept generic so new
+    settings don't need schema changes."""
+    __tablename__ = "app_settings"
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+def get_setting(db, key: str, default: str | None = None) -> str | None:
+    row = db.query(AppSetting).filter(AppSetting.key == key).first()
+    return row.value if row else default
+
+
+def set_setting(db, key: str, value: str) -> None:
+    row = db.query(AppSetting).filter(AppSetting.key == key).first()
+    if row:
+        row.value = value
+    else:
+        db.add(AppSetting(key=key, value=value))
+    db.commit()
+
+
 # ============================================================
 # DB Initialization
 # ============================================================
