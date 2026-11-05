@@ -55,6 +55,7 @@ _Generated 2026-11-05 at the start of the `product-hardening` branch. This refle
 | R-08 | No rate limiting / login lockout / security headers / CORS policy. | Medium | Phase 1.6. |
 | R-09 | No tests, no linter config, no CI. Regressions invisible. | Medium | Phase 0.4, Phase 7. |
 | R-10 | Large binaries committed (`DEMO_VIDEO.mp4` ~80 MB, PNGs, a `.zip`). Bloats repo. | Low | Note for owner; do not delete without approval (hard rule 5). |
+| R-11 | **Default credentials bootstrapped**: server startup seeds SuperAdmin `admin` / `changeme123` if no SuperAdmin exists (`server/main.py` startup). Plan 1.7 mandates no default credentials anywhere. | **Critical** | Phase 1.7 (first-run wizard replaces this; remove the hardcoded seed). Dev seed kept only behind an explicit dev flag. |
 
 ## Divergences from PRODUCT_PLAN.md (the plan said to verify)
 1. **Console is NOT vanilla JS.** Primary UI is Next.js (`frontend/`); there is also a backend-inline HTML console and a PyQt6 desktop console. Owner chose the Next.js frontend as the console to invest in (DECISIONS.md D-001).

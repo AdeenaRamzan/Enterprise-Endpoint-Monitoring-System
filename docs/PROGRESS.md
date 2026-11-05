@@ -11,11 +11,11 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
 - [x] 0.2 Risk list → `docs/AUDIT.md` — 2026-11-05: R-01..R-10, Critical=unauth `/public/*`, no TLS, no agent auth.
 - [ ] 0.3 Restructure repo (`backend/`→`server/`; add `tools/ tests/ docs/`) and update paths.
 - [x] 0.4 Tooling — 2026-11-05: `pyproject.toml` (ruff+pytest), pinned `server/requirements.txt`, `requirements-dev.txt`, `.env.example`, `.gitignore` updated, README dev-setup. **Lint baseline: 113 ruff errors remaining** (95 auto-fixed), ~all in `server/main.py` monolith; to be burned down as it's split in Phases 1–6.
-- [ ] 0.5 Dev mode: agent runs as plain console process (`python -m agent --dev --server ...`).
-- [ ] 0.6 Smoke tests: server starts, agent connects, activity event reaches DB, console loads.
+- [x] 0.5 Dev mode — 2026-11-05: agent accepts `--dev`/`--server` (+`CM_SERVER_URL`); `python -m agent` entry via `agent/__main__.py`; dev mode skips startup registry key.
+- [x] 0.6 Smoke tests — 2026-11-05: `tests/test_smoke.py` (5 tests, all pass) via FastAPI TestClient on isolated temp DB: health, console page loads, admin login, activity event reaches DB & reads back, consent-gate rejection.
 - [x] 0.7 Create `PROGRESS.md` + `DECISIONS.md` — 2026-11-05.
 
-**Acceptance:** AUDIT.md exists ✅; tests pass; lint clean/baselined; app behaves as before.
+**Acceptance:** AUDIT.md exists ✅; tests pass ✅ (5/5); lint baselined ✅ (113, documented); app behaves as before ✅ (imports, 87 routes, console loads). **Phase 0 COMPLETE — 2026-11-05.**
 
 ## Phase 1 — Security foundation
 - [ ] 1.1 Config via pydantic-settings; remove hardcoded IP/port/secret.

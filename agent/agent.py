@@ -6,8 +6,10 @@ Compiles via PyInstaller into a standalone .exe with zero external dependencies.
 All server endpoints and configurations are hardcoded constants.
 """
 
+import argparse
 import asyncio
 import ctypes
+import os
 import socket
 import sys
 import threading
@@ -26,11 +28,35 @@ from heartbeat_client import start_heartbeat_thread
 from remote_control import BlankScreenController, run_remote_session
 
 # ==============================================================
-# SERVER ENDPOINTS & CONSTANTS (Hardcoded)
+# SERVER ENDPOINTS & CONSTANTS
 # ==============================================================
+# Defaults can be overridden at runtime by CLI (--server) or the
+# CM_SERVER_URL env var; installed agents get this from installer config.
+# Phase 1 replaces this with pydantic config + CA pinning.
 SERVER_IP = "192.168.100.13"
 BACKEND_HTTP_URL = f"http://{SERVER_IP}:8000"
 BACKEND_WS_URL = f"ws://{SERVER_IP}:8000/ws/agent_heartbeat"
+
+# Dev mode runs the agent as a plain console process with no persistence
+# (no startup registry key, no service), for local testing against a
+# server on localhost. Toggled by --dev.
+DEV_MODE = False
+
+
+def configure_server(server_url: str) -> None:
+    """Point the agent at a different server at runtime.
+
+    Rewrites the module-level HTTP/WS URLs from a single base URL such as
+    ``http://localhost:8000``. Trailing slashes are tolerated.
+    """
+    global BACKEND_HTTP_URL, BACKEND_WS_URL, SERVER_IP
+    base = server_url.rstrip("/")
+    BACKEND_HTTP_URL = base
+    # ws(s)://host:port/ws/agent_heartbeat derived from the http(s) base
+    ws_base = base.replace("https://", "wss://").replace("http://", "ws://")
+    BACKEND_WS_URL = f"{ws_base}/ws/agent_heartbeat"
+    # Keep SERVER_IP roughly meaningful for any log lines that use it
+    SERVER_IP = base.split("://", 1)[-1].split(":", 1)[0]
 
 EMPLOYEE_ID = socket.gethostname()
 POLICY_VERSION = "v1.0"
@@ -230,10 +256,37 @@ def capture_and_upload_loop(screenshot_boost: ScreenshotBoost = None):
             time.sleep(5)
 
 
-def main():
-    try:
-        first_time = not CONSENT_MARKER.exists()
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="agent",
+        description="Cyber Monitor endpoint agent.",
+    )
+    parser.add_argument(
+        "--dev",
+        action="store_true",
+        help="Run as a plain console process: no startup registry key, "
+        "no service, point at a localhost server. For testing only.",
+    )
+    parser.add_argument(
+        "--server",
+        metavar="URL",
+        default=os.getenv("CM_SERVER_URL"),
+        help="Server base URL, e.g. http://localhost:8000 "
+        "(overrides the built-in default; also CM_SERVER_URL).",
+    )
+    return parser.parse_args(argv)
 
+
+def main(argv=None):
+    args = parse_args(argv)
+    global DEV_MODE
+    DEV_MODE = args.dev
+    if args.server:
+        configure_server(args.server)
+    elif DEV_MODE:
+        configure_server("http://localhost:8000")
+
+    try:
         if not show_consent_dialog():
             if sys.platform == "win32":
                 ctypes.windll.user32.MessageBoxW(
@@ -244,7 +297,14 @@ def main():
                 )
             return
 
-        add_to_startup()
+        if DEV_MODE:
+            # No persistence in dev: the agent must leave no trace of itself
+            # on the test machine (hard rule 1: no stealth, and dev installs
+            # nothing). Monitoring is still clearly announced below.
+            print(f"[agent] DEV MODE — no startup key, no service. "
+                  f"Monitoring {EMPLOYEE_ID}, server {BACKEND_HTTP_URL}")
+        else:
+            add_to_startup()
         log_consent_to_backend()
 
         start_heartbeat_thread(
