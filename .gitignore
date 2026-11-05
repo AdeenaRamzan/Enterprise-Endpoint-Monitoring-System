@@ -67,4 +67,7 @@ node_modules/
 frontend/node_modules/
 frontend/.next/
 *.zip
+# The Python "lib/" rule above wrongly matches the frontend source dir; keep it.
+!frontend/lib/
+!frontend/lib/**
 

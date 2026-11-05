@@ -12,6 +12,7 @@ import { Canvas, useFrame } from '@react-three/fiber'
 import { Float, OrbitControls, Sparkles as DreiSparkles, Torus, Sphere, Icosahedron, MeshDistortMaterial, Trail, Grid } from '@react-three/drei'
 import { useRef } from 'react'
 import type { Mesh } from 'three'
+import { apiFetch, apiJson, logout } from '@/lib/api'
 
 const endpoints = [
   { id: 'EP-2048', name: 'Maya Chen', host: 'MAYA-MBP-01', os: 'macOS 15.1', ip: '10.42.18.24', status: 'Active', app: 'Figma — Cyber Monitor', last: 'Now', type: 'LAN', location: 'New York' },
@@ -23,7 +24,7 @@ const endpoints = [
 ]
 
 const nav = [
-  ['Overview', LayoutDashboard], ['Live Fleet', Radio], ['Endpoints', Monitor], ['Video Wall', Eye], ['Remote Desktop', Terminal], ['Evidence Gallery', FileKey2], ['Activity & DLP', Shield], ['AI Insights', Sparkles], ['Alerts & Rules', Bell], ['Console Users', Users],
+  ['Overview', LayoutDashboard], ['Live Fleet', Radio], ['Endpoints', Monitor], ['Video Wall', Eye], ['Remote Desktop', Terminal], ['Evidence Gallery', FileKey2], ['Activity & DLP', Shield], ['AI Insights', Sparkles], ['Alerts & Rules', Bell], ['Console Users', Users], ['Audit Log', Clock3],
 ] as const
 
 function StatusDot({ status }: { status: string }) {
@@ -82,6 +83,7 @@ function TelemetryScene() {
 
 export default function CyberMonitor() {
   const [active, setActive] = useState('Overview')
+  const [meInfo, setMeInfo] = useState<{ display_name?: string; role?: string; org_name?: string }>({})
   const [endpointList, setEndpointList] = useState(endpoints)
   const [selected, setSelected] = useState(endpoints[0])
   const [query, setQuery] = useState('')
@@ -102,7 +104,9 @@ export default function CyberMonitor() {
   })
 
   useEffect(() => {
-    fetch('/api/endpoints')
+    apiJson('/api/auth/me').then(setMeInfo).catch(() => {})
+
+    apiFetch('/api/endpoints')
       .then(r => r.json())
       .then(d => {
         if (Array.isArray(d) && d.length > 0) {
@@ -112,7 +116,7 @@ export default function CyberMonitor() {
       })
       .catch(() => {})
 
-    fetch('/api/dashboard/summary')
+    apiFetch('/api/dashboard/summary')
       .then(r => r.json())
       .then(d => {
         if (d && d.monitoredEndpoints) {
@@ -141,7 +145,7 @@ export default function CyberMonitor() {
     setQuestion('')
     setChat(prev => [...prev, { role: 'user', text: q }, { role: 'ai', text: 'Analyzing telemetry and querying LLM...' }])
     try {
-      const res = await fetch('/api/ai/insights', {
+      const res = await apiFetch('/api/ai/insights', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ endpointId: selected.id, question: q }),
@@ -158,7 +162,7 @@ export default function CyberMonitor() {
     setBlanked(next)
     show(next ? 'Screen blanked securely' : 'Screen restored')
     try {
-      await fetch(`/api/sessions/${selected.id}/screen-blank`, {
+      await apiFetch(`/api/sessions/${selected.id}/screen-blank`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ blank: next }),
@@ -167,8 +171,8 @@ export default function CyberMonitor() {
   }
 
   return <div className="monitor-app">
-    <aside className="sidebar"><div className="brand"><div className="brand-mark"><ShieldCheck /></div><div><b>CYBER<span>MONITOR</span></b><small>SECURITY CONSOLE <i>v2.8</i></small></div></div><div className="workspace"><span>WORKSPACE</span><button><span className="workspace-dot" /> Acme Corporation <ChevronDown /></button></div><nav>{nav.map(([label, Icon]) => <button key={label} className={active === label ? 'active' : ''} onClick={() => setActive(label)}><Icon />{label}{label === 'Alerts & Rules' && <em>{summary.criticalDlpAlerts}</em>}</button>)}</nav><div className="sidebar-bottom"><div className="system-state"><span className="live-pulse" />All systems operational</div><button><Settings2 /> Console settings</button><button><CircleHelp /> Help center</button><div className="profile"><div className="avatar">AL</div><div><b>Alex Liu</b><span>SuperAdmin</span></div><MoreHorizontal /></div></div></aside>
-    <main className="main-content"><header className="topbar"><div className="mobile-title"><Menu /><b>CYBER<span>MONITOR</span></b></div><div className="breadcrumbs"><span>Workspace</span><b>/</b><strong>{active}</strong></div><div className="top-actions"><div className="connection"><span className="live-pulse" />Telemetry connected</div><button className="icon-button" aria-label="Notifications"><Bell /><i>{summary.criticalDlpAlerts}</i></button><div className="top-avatar">AL</div></div></header><div className="content-scroll"><div className="page-heading"><div><div className="eyebrow"><span className="live-pulse" /> LIVE OPERATIONS CENTER</div><h1>{active === 'Overview' ? 'Executive overview' : active}</h1><p>Real-time visibility across your endpoint fleet and security posture.</p></div><div className="heading-actions"><button className="button ghost" onClick={() => { fetch('/api/telemetry/refresh', { method: 'POST' }); show('Data refreshed just now'); }}><RefreshCw /> Refresh data</button><button className="button primary" onClick={() => { fetch('/api/reports/export', { method: 'POST' }); show('Export queued — your report is being prepared'); }}><Download /> Export report</button></div></div>
+    <aside className="sidebar"><div className="brand"><div className="brand-mark"><ShieldCheck /></div><div><b>CYBER<span>MONITOR</span></b><small>SECURITY CONSOLE <i>v2.8</i></small></div></div><div className="workspace"><span>WORKSPACE</span><button><span className="workspace-dot" /> {meInfo.org_name || 'Cyber Monitor'} <ChevronDown /></button></div><nav>{nav.map(([label, Icon]) => <button key={label} className={active === label ? 'active' : ''} onClick={() => setActive(label)}><Icon />{label}{label === 'Alerts & Rules' && <em>{summary.criticalDlpAlerts}</em>}</button>)}</nav><div className="sidebar-bottom"><div className="system-state"><span className="live-pulse" />All systems operational</div><button><Settings2 /> Console settings</button><button><CircleHelp /> Help center</button><div className="profile"><div className="avatar">{(meInfo.display_name || 'Owner').split(' ').map(x => x[0]).slice(0, 2).join('')}</div><div><b>{meInfo.display_name || 'Owner'}</b><span>{meInfo.role || '—'}</span></div><button className="logout-button" title="Sign out" onClick={() => logout()}><Power /></button></div></div></aside>
+    <main className="main-content"><header className="topbar"><div className="mobile-title"><Menu /><b>CYBER<span>MONITOR</span></b></div><div className="breadcrumbs"><span>Workspace</span><b>/</b><strong>{active}</strong></div><div className="top-actions"><div className="connection"><span className="live-pulse" />Telemetry connected</div><button className="icon-button" aria-label="Notifications"><Bell /><i>{summary.criticalDlpAlerts}</i></button><div className="top-avatar">AL</div></div></header><div className="content-scroll"><div className="page-heading"><div><div className="eyebrow"><span className="live-pulse" /> LIVE OPERATIONS CENTER</div><h1>{active === 'Overview' ? 'Executive overview' : active}</h1><p>Real-time visibility across your endpoint fleet and security posture.</p></div><div className="heading-actions"><button className="button ghost" onClick={() => { apiFetch('/api/telemetry/refresh', { method: 'POST' }); show('Data refreshed just now'); }}><RefreshCw /> Refresh data</button><button className="button primary" onClick={() => { apiFetch('/api/reports/export', { method: 'POST' }); show('Export queued — your report is being prepared'); }}><Download /> Export report</button></div></div>
       {notice && <div className="toast"><ShieldCheck />{notice}<X onClick={() => setNotice('')} /></div>}
       {active === 'Overview' && <>
         <section className="metrics-grid"><Metric label="Monitored endpoints" value={summary.monitoredEndpoints} detail="↑ 12 this month" icon={Monitor} /><Metric label="Active online now" value={summary.activeOnline} detail="Real-time verified" icon={Wifi} tone="green" /><Metric label="Remote sessions" value={summary.remoteSessions} detail="Active relays" icon={Command} tone="purple" /><Metric label="Critical DLP alerts" value={summary.criticalDlpAlerts} detail="Last 24 hours" icon={AlertTriangle} tone="red" /></section>
@@ -184,6 +188,7 @@ export default function CyberMonitor() {
       {active === 'Activity & DLP' && <DlpView />}
       {active === 'AI Insights' && <AiView chat={chat} question={question} setQuestion={setQuestion} sendQuestion={sendQuestion} onAction={show} />}
       {(active === 'Alerts & Rules' || active === 'Console Users') && <AdminView active={active} onAction={show} />}
+      {active === 'Audit Log' && <AuditView />}
     </div></main>
   </div>
 }
@@ -201,6 +206,42 @@ function Gallery({ onAction }: any) { const shots = ['10:42:18','10:37:02','09:5
 function DlpView() { const logs = [['Visited URL','Chrome opened docs.google.com','Maya Chen','Info','10:42:18'],['USB Connection','USB storage device mounted: SanDisk 64GB','Jordan Lee','Warning','10:16:04'],['File Modification','Sensitive file copied to /Downloads','Sofia Martinez','Critical','09:58:44'],['Application Launch','WhatsApp Web launched in browser','Priya Shah','Warning','09:41:22'],['Visited URL','github.com/acme/cyber-monitor','Noah Williams','Info','09:22:08']]; return <><div className="section-intro"><div><span className="section-kicker">DATA LOSS PREVENTION</span><h2>Activity logs & forensics</h2><p>Immutable event stream across your organization.</p></div><div className="table-tools"><div className="search"><Search /><input placeholder="Search event logs..." /></div><button className="filter-button"><Filter /> Filters <ChevronDown /></button></div></div><div className="panel table-panel"><div className="log-summary"><div><AlertTriangle /><span><b>4 critical events</b><small>Require review</small></span></div><div><Usb /><span><b>12 USB events</b><small>Last 24 hours</small></span></div><div><Globe2 /><span><b>1,842 URLs visited</b><small>Last 24 hours</small></span></div></div><div className="table-scroll"><table><thead><tr><th>Event</th><th>Summary</th><th>Employee</th><th>Severity</th><th>Occurred</th><th /></tr></thead><tbody>{logs.map((l, i) => <tr key={i}><td><span className="event-type"><span className={`event-icon ${l[3].toLowerCase()}`}><Activity /></span>{l[0]}</span></td><td>{l[1]}</td><td>{l[2]}</td><td><span className={`severity ${l[3].toLowerCase()}`}>{l[3]}</span></td><td className="mono">{l[4]}</td><td><button className="row-action"><ChevronDown /></button></td></tr>)}</tbody></table></div></div></> }
 
 function AiView({ chat, question, setQuestion, sendQuestion, onAction }: any) { return <><div className="section-intro"><div><span className="section-kicker">ASSISTED ANALYTICS</span><h2>AI insights</h2><p>Understand work patterns with explainable telemetry summaries.</p></div><button className="button primary" onClick={() => onAction('AI report generated for Maya Chen')}><Sparkles /> Generate AI report</button></div><div className="ai-layout"><div className="panel report-panel"><div className="report-head"><div><span className="section-kicker">DAILY REPORT · OCT 16, 2026</span><h2>Maya Chen</h2></div><button className="select-button">Change employee <ChevronDown /></button></div><div className="score-row"><div className="score"><strong>87</strong><span>Productivity score</span></div><div className="stats"><div><span>Tracked time</span><b>8h 14m</b></div><div><span>Active work</span><b>6h 42m</b></div><div><span>Idle time</span><b>1h 32m</b></div></div></div><div className="summary-box"><Sparkles /><p>Maya had a highly productive morning focused on product design and engineering collaboration. Activity peaked between 09:00 and 12:00. There were two short idle periods and no critical policy violations detected.</p></div><div className="app-breakdown"><h3>Application categories</h3><div className="stacked-bar"><i /><i /><i /><i /></div><div className="legend"><span><i className="productive" />Productive <b>62%</b></span><span><i className="communication" />Communication <b>18%</b></span><span><i className="neutral" />Neutral <b>14%</b></span><span><i className="unproductive" />Unproductive <b>6%</b></span></div></div><div className="top-apps"><h3>Top applications</h3>{[['Figma','3h 12m','productive'],['Visual Studio Code','2h 08m','productive'],['Slack','1h 22m','communication'],['Chrome','56m','neutral']].map(a => <div className="app-row" key={a[0]}><span className="app-bullet">{a[0][0]}</span><b>{a[0]}</b><div className="app-bar"><i className={a[2]} style={{ width: a[1] === '3h 12m' ? '82%' : a[1] === '2h 08m' ? '62%' : a[1] === '1h 22m' ? '41%' : '28%' }} /></div><span>{a[1]}</span></div>)}</div></div><div className="panel chat-panel"><div className="panel-head"><div><span className="section-kicker">WORKPLACE Q&A</span><h2>Ask telemetry</h2></div><span className="ai-online"><span className="live-pulse" />AI online</span></div><div className="chat-messages">{chat.map((m: any, i: number) => <div className={`chat-message ${m.role}`} key={i}><div className="chat-avatar">{m.role === 'ai' ? <Sparkles /> : 'AL'}</div><p>{m.text}</p></div>)}</div><div className="chat-input"><input value={question} onChange={e => setQuestion(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) sendQuestion() }} placeholder="Ask about this employee's activity..." /><button onClick={sendQuestion}><Zap /></button></div><small className="chat-disclaimer">AI-generated insights should be reviewed before taking action.</small></div></div></> }
+
+function AuditView() {
+  const [items, setItems] = useState<any[]>([])
+  const [actions, setActions] = useState<string[]>([])
+  const [action, setAction] = useState('')
+  const [actor, setActor] = useState('')
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(true)
+
+  const load = () => {
+    setLoading(true)
+    const params = new URLSearchParams()
+    if (action) params.set('action', action)
+    if (actor) params.set('actor', actor)
+    params.set('limit', '100')
+    apiJson(`/api/audit?${params.toString()}`)
+      .then((d: any) => { setItems(d.items || []); setTotal(d.total || 0) })
+      .catch(() => setItems([]))
+      .finally(() => setLoading(false))
+  }
+
+  useEffect(() => { apiJson('/api/audit/actions').then((d: any) => setActions(d.actions || [])).catch(() => {}) }, [])
+  useEffect(() => { load() }, [action, actor])
+
+  return <>
+    <div className="section-intro"><div><span className="section-kicker">ACCOUNTABILITY</span><h2>Admin audit log</h2><p>Append-only record of every privileged action, with actor, IP and time.</p></div><div className="live-count"><span className="live-pulse" />{total} entries</div></div>
+    <div className="panel table-panel">
+      <div className="panel-head"><div className="table-tools"><div className="search"><Search /><input placeholder="Filter by actor…" value={actor} onChange={e => setActor(e.target.value)} /></div><select className="audit-select" value={action} onChange={e => setAction(e.target.value)}><option value="">All actions</option>{actions.map(a => <option key={a} value={a}>{a}</option>)}</select><button className="button ghost small" onClick={load}><RefreshCw /> Refresh</button></div></div>
+      <div className="table-scroll"><table><thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Target</th><th>IP</th></tr></thead><tbody>
+        {loading ? <tr><td colSpan={6} className="audit-empty">Loading…</td></tr>
+          : items.length === 0 ? <tr><td colSpan={6} className="audit-empty">No audit entries match.</td></tr>
+          : items.map((r: any) => <tr key={r.id}><td className="mono">{r.at ? new Date(r.at).toLocaleString() : '—'}</td><td>{r.actor}</td><td><span className="severity info">{r.role}</span></td><td className="mono">{r.action}</td><td>{r.target_employee_id || '—'}</td><td className="mono">{r.ip || '—'}</td></tr>)}
+      </tbody></table></div>
+    </div>
+  </>
+}
 
 function AdminView({ active, onAction }: any) { return <><div className="section-intro"><div><span className="section-kicker">GOVERNANCE</span><h2>{active === 'Alerts & Rules' ? 'Alerts & rules engine' : 'Console users & RBAC'}</h2><p>{active === 'Alerts & Rules' ? 'Configure detection rules and triage fired alerts.' : 'Manage access scopes and immutable console activity.'}</p></div><button className="button primary" onClick={() => onAction(active === 'Alerts & Rules' ? 'New rule form opened' : 'Invite user form opened')}><Users /> {active === 'Alerts & Rules' ? 'Create rule' : 'Invite user'}</button></div><div className="admin-grid"><div className="panel table-panel"><div className="panel-head"><div><span className="section-kicker">{active === 'Alerts & Rules' ? 'FIRED ALERTS' : 'ADMINISTRATORS'}</span><h2>{active === 'Alerts & Rules' ? 'Recent security events' : 'Console access'}</h2></div><button className="more"><MoreHorizontal /></button></div>{active === 'Alerts & Rules' ? <div className="alert-list">{[['Critical','Sensitive file transfer detected','Sofia Martinez','2m ago'],['Warning','Unapproved USB device connected','Jordan Lee','26m ago'],['Critical','DLP keyword match: client_secrets','Maya Chen','1h ago'],['Info','New endpoint enrolled','IT Provisioning','2h ago']].map(a => <div className="alert-row" key={a[1]}><div className={`alert-symbol ${a[0].toLowerCase()}`}><AlertTriangle /></div><div><b>{a[1]}</b><span>{a[2]} · {a[3]}</span></div><strong className={`severity ${a[0].toLowerCase()}`}>{a[0]}</strong></div>)}</div> : <div className="user-list">{[['Alex Liu','SuperAdmin','All employees'],['Morgan Reed','ITStaff','Engineering · 84 endpoints'],['Taylor Kim','Manager','Design · 32 endpoints'],['Jamie Park','Viewer','Finance · 18 endpoints']].map(u => <div className="user-row" key={u[0]}><div className="avatar">{u[0].split(' ').map(x => x[0]).join('')}</div><div><b>{u[0]}</b><span>{u[1]} · {u[2]}</span></div><MoreHorizontal /></div>)}</div>}</div><div className="panel rule-panel"><div className="panel-head"><div><span className="section-kicker">{active === 'Alerts & Rules' ? 'RULE CONFIGURATOR' : 'AUDIT LOG'}</span><h2>{active === 'Alerts & Rules' ? 'Detection rules' : 'Recent console actions'}</h2></div></div>{active === 'Alerts & Rules' ? <div className="rule-form"><label>Rule name<input placeholder="e.g. Sensitive file transfer" /></label><label>Trigger type<button className="select-button full">Keyword <ChevronDown /></button></label><label>Severity<button className="select-button full">Critical <ChevronDown /></button></label><button className="button primary full" onClick={() => onAction('Detection rule saved')}>Save detection rule</button></div> : <div className="audit-list">{['Viewed screenshot gallery','Started remote session · MAYA-MBP-01','Asked AI about Maya Chen','Updated rule configuration'].map((x, i) => <div key={x}><Clock3 /><span><b>{x}</b><small>{i + 2} minutes ago · Alex Liu</small></span></div>)}</div>}</div></div></> }
 

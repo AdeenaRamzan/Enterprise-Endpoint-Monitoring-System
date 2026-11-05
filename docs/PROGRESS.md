@@ -46,12 +46,21 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] **Coverage added:** login success, **login_failed**, login_locked; create/delete alert rule. Already covered: enrollment token create/revoke, agent revoke, view_screenshots, view_activity, remote start/end/blank, create_user, rename_employee, generate_report, app-category create/delete, AI chat.
       - [x] Filterable API: `GET /api/audit` (actor/action/employee/date_from/date_to/limit/offset, paginated, Owner-only), `GET /api/audit/actions` (distinct actions), `/audit` kept backward-compatible.
       - [x] Tests: `test_audit.py` (7) — login audited, failed-login audited, Owner-gated, filters, actions list, IP captured, pagination.
-      - [ ] **Console audit page (Next.js) deferred into 1.7**: it needs the frontend login to attach a token (the API is Owner-only and 401s without it); building + browser-verifying it belongs with the login work.
-      - [ ] Audit the `/api/*` remote/export stubs once they gain auth (also 1.7).
+      - [x] **Console audit page (Next.js) — done in 1.7**: `AuditView` tab with actor/action filters, verified live (shows login entries with actor/role/IP/time).
+      - [x] Audit the `/api/*` remote/export stubs — done in 1.7 (remote_session_start, remote_blank_screen, export_report, create_alert_rule now audited).
 - [~] 1.6 Hardening — **PARTIAL (2026-11-05):**
       - [x] Login lockout (5 fails / 15 min, configurable), security headers (nosniff, X-Frame-Options DENY, referrer-policy, COOP, permissions-policy, optional HSTS), CORS from config, max request body size (413).
       - [ ] slowapi rate limits (global), output escaping audit in consoles, `pip-audit` in CI (Phase 7.2), Pydantic validation sweep of `dict`-typed `/api` bodies.
-- [ ] 1.7 First-run wizard (create Owner, gen certs, org name); no default creds. _(Includes the Next.js console login that unblocks `/api/*` auth enforcement.)_
+- [~] 1.7 First-run wizard + console login — **mostly done (2026-11-05):**
+      - [x] Server: `/api/setup/status`, `/api/setup/owner` (password strength ≥12 + upper/lower/digit; refused once Owner exists; **no default creds in prod** — dev seed still exists for tests, D-007), `AppSetting` model + org-name storage, `/api/auth/login` (JSON) + `/api/auth/me`.
+      - [x] Server: **auth now required on all `/api/*` data + action routes** (read/gallery/it/admin); fixes the remaining open-API hole. Fixed a pre-existing `/api/dashboard/summary` crash.
+      - [x] Frontend: `lib/api.ts` (token storage + `apiFetch` with 401→logout), `AuthGate` (first-run wizard OR login OR app), all `/api` calls now send the bearer token, logout button, org name shown, **Audit Log page**.
+      - [x] **Verified live in browser:** login gate → sign in as admin → authenticated dashboard loads → Audit Log page shows real entries with IP.
+      - [x] Tests: `test_setup_auth.py` (9) — setup gating, password strength, JSON login, `/api/*` 401 without token + 200 with, action auditing. 50 total passing.
+      - [ ] **Certificate generation in the wizard** (plan says wizard also generates certs): deferred — `tools/gen_certs.py` exists (1.2); wiring a "generate certs" step into the wizard UI is a follow-up.
+      - [ ] Wizard UI not screenshot-verified against an empty prod DB (shares the verified login render path; covered by 4 server tests).
+
+**Phase 1 acceptance:** unauth/revoked agents rejected ✅ (1.3), Viewers can't remote-control ✅ (role deps), lockout ✅, audit entries written ✅; **TLS end-to-end over dev** partial (cert tool + pinning done; serving documented). Remaining Phase-1 tails tracked above (cookie/CSRF/TOTP, slowapi, immediate socket drop, wizard cert step).
 
 ## Phase 2 — Agent architecture
 - [ ] 2.1 Split agent: `cm-service` (SYSTEM) + `cm-helper` (session); dev mode runs both.
