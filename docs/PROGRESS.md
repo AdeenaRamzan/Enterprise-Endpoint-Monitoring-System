@@ -49,8 +49,8 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] **Console audit page (Next.js) — done in 1.7**: `AuditView` tab with actor/action filters, verified live (shows login entries with actor/role/IP/time).
       - [x] Audit the `/api/*` remote/export stubs — done in 1.7 (remote_session_start, remote_blank_screen, export_report, create_alert_rule now audited).
 - [~] 1.6 Hardening — **PARTIAL (2026-11-05):**
-      - [x] Login lockout (5 fails / 15 min, configurable), security headers (nosniff, X-Frame-Options DENY, referrer-policy, COOP, permissions-policy, optional HSTS), CORS from config, max request body size (413).
-      - [ ] slowapi rate limits (global), output escaping audit in consoles, `pip-audit` in CI (Phase 7.2), Pydantic validation sweep of `dict`-typed `/api` bodies.
+      - [x] slowapi rate limits (2026-11-06: global default, login 20/min, sensitive endpoints 30/min; tested in test_rate_limit.py).
+      - [ ] output escaping audit in consoles, `pip-audit` in CI (Phase 7.2), Pydantic validation sweep of `dict`-typed `/api` bodies.
 - [~] 1.7 First-run wizard + console login — **mostly done (2026-11-05):**
       - [x] Server: `/api/setup/status`, `/api/setup/owner` (password strength ≥12 + upper/lower/digit; refused once Owner exists; **no default creds in prod** — dev seed still exists for tests, D-007), `AppSetting` model + org-name storage, `/api/auth/login` (JSON) + `/api/auth/me`.
       - [x] Server: **auth now required on all `/api/*` data + action routes** (read/gallery/it/admin); fixes the remaining open-API hole. Fixed a pre-existing `/api/dashboard/summary` crash.

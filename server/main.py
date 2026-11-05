@@ -2,6 +2,7 @@ import asyncio
 import json
 import secrets
 import shutil
+import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -74,12 +75,24 @@ from models import (
 from presence import get_all_presence, get_presence, update_presence
 from pydantic import BaseModel, Field
 from schemas import ChatQueryRequest, ChatQueryResponse
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 from ws import console_manager, remote_manager
 
 STORAGE_ROOT = Path(settings.storage_root)
 
 app = FastAPI(title="Monitoring Backend - Full")
+
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=[settings.rate_limit_default] if settings.rate_limit_enabled else [],
+    enabled=settings.rate_limit_enabled,
+)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +180,8 @@ class MaxBodySizeMiddleware:
         await self.app(scope, receive, send)
 
 
-# Order matters: outermost added last. Gate first, then headers/size, then CORS.
+# Order matters: outermost added last. Gate first, then headers/size, then CORS, then rate limit.
+app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(MaxBodySizeMiddleware, max_bytes=settings.max_request_bytes)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(PublicApiGateMiddleware)
@@ -254,6 +268,7 @@ def _do_login(db: Session, username: str, password: str, request: Request) -> di
 
 
 @app.post("/auth/login")
+@limiter.limit(settings.rate_limit_login)
 def login(request: Request, form: OAuth2PasswordRequestForm = Depends(),
           db: Session = Depends(get_db)):
     return _do_login(db, form.username, form.password, request)
@@ -265,6 +280,7 @@ class LoginRequest(BaseModel):
 
 
 @app.post("/api/auth/login")
+@limiter.limit(settings.rate_limit_login)
 def api_login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     """JSON login for the web console (same core as /auth/login)."""
     return _do_login(db, body.username, body.password, request)
@@ -394,6 +410,7 @@ def setup_status(db: Session = Depends(get_db)):
 
 
 @app.post("/api/setup/owner")
+@limiter.limit(settings.rate_limit_sensitive)
 def setup_owner(body: OwnerSetupRequest, request: Request, db: Session = Depends(get_db)):
     """Public ONLY until an Owner exists: creates the first Owner (SuperAdmin)
     and sets the org name. Refused once an Owner exists. No default creds."""
@@ -3448,7 +3465,6 @@ def favicon():
 # ============================================================
 # CyberMonitor Next.js UI Backend API Routes
 # ============================================================
-import uuid
 
 
 @app.get("/api/dashboard/summary")
@@ -3557,6 +3573,7 @@ def telemetry_refresh(user: User = Depends(require_read)):
 
 
 @app.post("/api/reports/export")
+@limiter.limit(settings.rate_limit_sensitive)
 def reports_export(request: Request, user: User = Depends(require_it),
                    db: Session = Depends(get_db)):
     log_audit(db, user, "export_report", request=request)
@@ -3564,6 +3581,7 @@ def reports_export(request: Request, user: User = Depends(require_it),
 
 
 @app.post("/api/sessions/remote")
+@limiter.limit(settings.rate_limit_sensitive)
 def sessions_remote(request: Request, payload: dict = None,
                     user: User = Depends(require_it), db: Session = Depends(get_db)):
     log_audit(db, user, "remote_session_start",
@@ -3573,6 +3591,7 @@ def sessions_remote(request: Request, payload: dict = None,
 
 @app.post("/api/sessions/{session_id}/screen-blank")
 @app.post("/api/sessions/{session_id}/blank")
+@limiter.limit(settings.rate_limit_sensitive)
 async def session_screen_blank(session_id: str, request: Request, payload: dict = None,
                                user: User = Depends(require_it), db: Session = Depends(get_db)):
     blank = payload.get("blank", True) if payload else True
@@ -3656,7 +3675,8 @@ def get_activity(severity: str | None = None, type_: str | None = None, employee
 
 
 @app.post("/api/ai/insights")
-def ai_insights(payload: dict, user: User = Depends(require_read), db: Session = Depends(get_db)):
+@limiter.limit(settings.rate_limit_sensitive)
+def ai_insights(request: Request, payload: dict, user: User = Depends(require_read), db: Session = Depends(get_db)):
     employee_id = payload.get("endpointId") or "DESKTOP-GARLJAI"
     question = payload.get("question", "Summarize today's activities")
 

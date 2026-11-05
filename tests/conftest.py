@@ -27,6 +27,17 @@ def client():
         yield c
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    """Reset slowapi rate limits before and after every test so tests don't pollute each other."""
+    import main
+    if hasattr(main, "limiter") and main.limiter:
+        main.limiter.limiter.storage.reset()
+    yield
+    if hasattr(main, "limiter") and main.limiter:
+        main.limiter.limiter.storage.reset()
+
+
 @pytest.fixture()
 def admin_token(client):
     """Bearer token for the bootstrapped SuperAdmin (dev seed)."""

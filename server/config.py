@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     login_max_failures: int = int(os.getenv("LOGIN_MAX_FAILURES", "5"))
     login_lockout_minutes: int = int(os.getenv("LOGIN_LOCKOUT_MINUTES", "15"))
 
+    # Rate limiting (Phase 1.6 / slowapi)
+    rate_limit_enabled: bool = os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+    rate_limit_default: str = os.getenv("RATE_LIMIT_DEFAULT", "300/minute")
+    rate_limit_login: str = os.getenv("RATE_LIMIT_LOGIN", "20/minute")
+    rate_limit_sensitive: str = os.getenv("RATE_LIMIT_SENSITIVE", "30/minute")
+
     # ---------- HTTP hardening (Phase 1.6) ----------
     # Comma-separated allowed CORS origins. Empty = same-origin only (no CORS).
     cors_origins: str = os.getenv("CORS_ORIGINS", "http://localhost:3000")
