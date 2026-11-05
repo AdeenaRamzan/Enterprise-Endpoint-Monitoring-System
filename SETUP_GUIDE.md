@@ -27,7 +27,7 @@ netsh advfirewall firewall add rule name="CyberSentinel 8000" dir=in action=allo
 
 ### Step 2: Install Backend Dependencies
 ```bash
-cd backend
+cd server
 pip install -r requirements.txt
 ```
 

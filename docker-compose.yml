@@ -127,7 +127,7 @@ services:
   # ============================================================
   api:
     build:
-      context: ./backend
+      context: ./server
       dockerfile: Dockerfile
     container_name: sentinelx_api
     restart: unless-stopped

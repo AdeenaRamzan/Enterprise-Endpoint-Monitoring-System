@@ -6,7 +6,7 @@ echo ========================================================
 echo.
 
 echo [1/2] Starting FastAPI Central Command Backend on port 8000...
-start "Cyber Monitor - Backend (:8000)" cmd /k "cd /d %~dp0backend && python -m uvicorn main:app --host 0.0.0.0 --port 8000"
+start "Cyber Monitor - Backend (:8000)" cmd /k "cd /d %~dp0server && python -m uvicorn main:app --host 0.0.0.0 --port 8000"
 
 timeout /t 2 /nobreak >nul
 

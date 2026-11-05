@@ -148,7 +148,7 @@ Enterprise-Endpoint-Monitoring-System/
 
 ### 1. Launch Central Command Server
 ```bash
-cd backend
+cd server
 pip install -r requirements.txt
 python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
