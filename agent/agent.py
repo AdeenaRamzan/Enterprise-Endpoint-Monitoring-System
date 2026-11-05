@@ -70,6 +70,7 @@ def configure_server(server_url: str) -> None:
 
 EMPLOYEE_ID = socket.gethostname()
 POLICY_VERSION = "v1.0"
+AGENT_VERSION = "1.0.0"
 SCREENSHOT_INTERVAL_SECONDS = 10
 BOOSTED_SCREENSHOT_INTERVAL_SECONDS = 3
 HEARTBEAT_INTERVAL_SECONDS = 7
@@ -300,7 +301,62 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="Pinned CA SHA-256 fingerprint from tools/gen_certs.py "
         "(required for https servers; also CM_CA_FP).",
     )
+    parser.add_argument(
+        "--token",
+        metavar="ENROLL_TOKEN",
+        default=os.getenv("CM_ENROLL_TOKEN"),
+        help="One-time enrollment token (first run only; also CM_ENROLL_TOKEN). "
+        "Ignored once the agent is already enrolled.",
+    )
     return parser.parse_args(argv)
+
+
+def ensure_enrolled_and_auth(enroll_token: str | None):
+    """Enroll on first run and return (token_provider, ssl_context) for the
+    heartbeat WebSocket (Phase 1.3). Returns (None, None) if the agent cannot
+    authenticate yet (no credentials and no token) — monitoring threads still
+    start, but the authenticated WebSocket will be refused until enrolled."""
+    try:
+        import enrollment
+    except ImportError:
+        print("[agent] enrollment module unavailable; running without agent auth.")
+        return None, None
+
+    ssl_context = None
+    if BACKEND_HTTP_URL.lower().startswith("https://"):
+        from tls_pin import make_ssl_context
+        ssl_context = make_ssl_context(CA_CERT_PATH, CA_FINGERPRINT)
+
+    if not enrollment.is_enrolled():
+        if not enroll_token:
+            print("[agent] Not enrolled and no --token given; the server will "
+                  "reject the authenticated heartbeat until this agent enrolls.")
+            return None, ssl_context
+        try:
+            agent_id = enrollment.enroll(
+                BACKEND_HTTP_URL, enroll_token,
+                hostname=EMPLOYEE_ID,
+                os_version=_os_version(),
+                agent_version=AGENT_VERSION,
+                verify=VERIFY,
+            )
+            print(f"[agent] Enrolled as {agent_id}")
+        except Exception as e:
+            print(f"[agent] Enrollment failed: {e}")
+            return None, ssl_context
+
+    def token_provider():
+        return enrollment.get_jwt(BACKEND_HTTP_URL, verify=VERIFY)
+
+    return token_provider, ssl_context
+
+
+def _os_version() -> str:
+    try:
+        import platform
+        return platform.platform()
+    except Exception:
+        return ""
 
 
 def setup_tls_pinning() -> None:
@@ -363,6 +419,8 @@ def main(argv=None):
             add_to_startup()
         log_consent_to_backend()
 
+        token_provider, ssl_context = ensure_enrolled_and_auth(args.token)
+
         start_heartbeat_thread(
             EMPLOYEE_ID,
             BACKEND_HTTP_URL,
@@ -370,6 +428,8 @@ def main(argv=None):
             idle_threshold_seconds=IDLE_THRESHOLD_SECONDS,
             idle_state_threshold_seconds=IDLE_STATE_THRESHOLD_SECONDS,
             window_poll_interval_seconds=WINDOW_POLL_INTERVAL_SECONDS,
+            token_provider=token_provider,
+            ssl_context=ssl_context,
         )
         start_remote_session_thread()
 

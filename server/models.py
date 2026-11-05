@@ -159,6 +159,7 @@ class AuditLog(Base):
     action = Column(String, nullable=False)  # e.g. "view_screenshots", "remote_session_start"
     target_employee_id = Column(String, index=True)
     detail = Column(JSON, default=dict)
+    ip = Column(String, nullable=True)  # source IP of the actor (Phase 1.3/1.5)
     at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -232,6 +233,49 @@ class DailyReport(Base):
     ai_summary = Column(Text, nullable=False)  # 2-3 sentence LLM-generated summary
     productivity_score = Column(Integer, default=0)  # 0-100 score from LLM
     generated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class EnrollmentToken(Base):
+    """A one-time (or limited-use) token an admin issues so an agent can
+    enroll (Phase 1.3). The token value is stored as-is because it is only
+    ever valid before enrollment and is short-lived; it is never a standing
+    credential (that is the per-agent secret below)."""
+    __tablename__ = "enrollment_tokens"
+    id = Column(Integer, primary_key=True)
+    token = Column(String, unique=True, nullable=False, index=True)
+    max_uses = Column(Integer, nullable=False, default=1)
+    uses = Column(Integer, nullable=False, default=0)
+    expires_at = Column(DateTime, nullable=False)
+    revoked = Column(Boolean, default=False)
+    created_by = Column(String)  # username of the issuing admin
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def is_usable(self, now: datetime | None = None) -> bool:
+        now = now or datetime.utcnow()
+        return (
+            not self.revoked
+            and self.uses < self.max_uses
+            and now < self.expires_at
+        )
+
+
+class Agent(Base):
+    """An enrolled endpoint agent identity (Phase 1.3). Distinct from Employee
+    (the person): one machine = one Agent, authenticated by a per-agent secret
+    whose hash is stored here. The agent exchanges the secret for short-lived
+    JWTs; revoking sets ``revoked`` so new tokens and connections are refused."""
+    __tablename__ = "agents"
+    id = Column(Integer, primary_key=True)
+    agent_id = Column(String, unique=True, nullable=False, index=True)
+    secret_hash = Column(String, nullable=False)  # argon2 hash of the agent secret
+    employee_id = Column(String, index=True)      # links to the person/hostname identity
+    hostname = Column(String)
+    machine_guid = Column(String, index=True)
+    os_version = Column(String)
+    agent_version = Column(String)
+    enrolled_at = Column(DateTime, default=datetime.utcnow)
+    last_token_at = Column(DateTime, nullable=True)
+    revoked = Column(Boolean, default=False, index=True)
 
 
 # ============================================================

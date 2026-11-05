@@ -25,7 +25,16 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] HTTPS/WSS serving: run `uvicorn main:app --port 8443 --ssl-keyfile certs/server.key --ssl-certfile certs/server.crt` (documented; no code change needed).
       - [ ] Thread `verify=`/ssl context through `heartbeat_client.py`, `activity_monitor.py`, `remote_control.py` (mechanical; they currently do their own requests/websocket calls).
       - [ ] Flip default server port/scheme to 8443 in installer/compose once enrollment (1.3) lands.
-- [ ] 1.3 Enrollment: tokens, `/api/agents/enroll`, DPAPI secret, 15-min JWT, revoke.
+- [~] 1.3 Enrollment — **mostly done (2026-11-05):**
+      - [x] Models `EnrollmentToken` + `Agent` (argon2-hashed secret, revoke flag).
+      - [x] Endpoints: `POST /api/enrollment/tokens` (+list, +revoke, Owner-only), `POST /api/agents/enroll`, `POST /api/agents/token` (15-min JWT), `GET /api/agents`, `POST /api/agents/{id}/revoke`.
+      - [x] Agent JWT (`typ:"agent"`); **`/ws/agent_heartbeat` now requires a valid, non-revoked agent token** (closes otherwise).
+      - [x] Agent side: `secret_store.py` (DPAPI machine-scope on Windows, dev fallback), `enrollment.py` (enroll + cached/auto-refreshed JWT), heartbeat client sends `?token=` + ssl context; `agent.py` gains `--token`/`CM_ENROLL_TOKEN`.
+      - [x] Audit: `AuditLog.ip` column + `log_audit(request=...)`; enroll-token create/revoke and agent revoke are audited.
+      - [x] Tests: `test_enrollment.py` (8, incl. WS auth accept/reject, single-use exhaustion, revoke), `test_agent_enrollment.py` (5, DPAPI round-trip + JWT cache).
+      - [ ] Revoking an agent does not yet **immediately** drop an already-open socket (new tokens/connects are refused) — Phase 2 follow-up.
+      - [ ] Thread agent JWT onto the other agent→server calls if/when those endpoints get agent-auth (currently only the heartbeat WS requires it).
+      - [ ] "Migration path: already-connected agents must re-enroll" — documented here; surfaced to owner in FINAL_REPORT.
 - [~] 1.4 Admin auth & roles — **PARTIAL (2026-11-05):**
       - [x] argon2id hashing + legacy bcrypt verify fallback + transparent rehash on login.
       - [x] Role model (Owner/Admin/Viewer) mapped onto existing enum (D-004); aliases added.

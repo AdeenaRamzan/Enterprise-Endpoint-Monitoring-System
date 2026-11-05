@@ -102,6 +102,32 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Invalid or expired token") from None
 
 
+# ---------------------------------------------------------------------------
+# Agent tokens (Phase 1.3). Short-lived JWTs an enrolled agent obtains by
+# presenting its per-agent secret. Carry typ="agent" so they can never be used
+# as an admin/user token and vice versa.
+# ---------------------------------------------------------------------------
+def create_agent_token(agent_id: str) -> str:
+    payload = {
+        "sub": agent_id,
+        "typ": "agent",
+        "exp": datetime.utcnow() + timedelta(minutes=settings.agent_jwt_expire_minutes),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_agent_token(token: str) -> str | None:
+    """Return the agent_id for a valid agent token, or None (never raises).
+    Used on the WebSocket path where we close rather than HTTP-error."""
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    except JWTError:
+        return None
+    if payload.get("typ") != "agent":
+        return None
+    return payload.get("sub")
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     payload = decode_token(token)
     username = payload.get("sub")

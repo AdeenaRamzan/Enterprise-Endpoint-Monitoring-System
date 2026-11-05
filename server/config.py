@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     jwt_secret: str = os.getenv("JWT_SECRET", DEFAULT_JWT_SECRET)
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = int(os.getenv("JWT_EXPIRE_MINUTES", "480"))
+    # Agent tokens are short-lived and refreshed automatically (Phase 1.3).
+    agent_jwt_expire_minutes: int = int(os.getenv("AGENT_JWT_EXPIRE_MINUTES", "15"))
 
     # Login lockout (Phase 1.6): N failures within the window locks the
     # account for `login_lockout_minutes`.

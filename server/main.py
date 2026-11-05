@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -15,6 +16,8 @@ from audit import log_audit
 from auth import (
     clear_login_failures,
     create_access_token,
+    create_agent_token,
+    decode_agent_token,
     decode_token,
     hash_password,
     login_is_locked,
@@ -44,6 +47,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from models import (
     ActivityEvent,
+    Agent,
     AlertEvent,
     AlertRule,
     AppCategory,
@@ -52,6 +56,7 @@ from models import (
     ConsentLog,
     DailyReport,
     Employee,
+    EnrollmentToken,
     IdleTimePeriod,
     RemoteSession,
     Role,
@@ -61,6 +66,7 @@ from models import (
     init_db,
 )
 from presence import get_all_presence, get_presence, update_presence
+from pydantic import BaseModel, Field
 from schemas import ChatQueryRequest, ChatQueryResponse
 from sqlalchemy.orm import Session
 from ws import console_manager, remote_manager
@@ -219,6 +225,133 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
 
     token = create_access_token(user)
     return {"access_token": token, "token_type": "bearer", "role": user.role.value, "display_name": user.display_name}
+
+
+# ---------- Agent enrollment & tokens (Phase 1.3) ----------
+
+class EnrollmentTokenCreate(BaseModel):
+    max_uses: int = Field(default=1, ge=1, le=10000)
+    expires_in_hours: int = Field(default=24, ge=1, le=24 * 365)
+
+
+class EnrollRequest(BaseModel):
+    token: str = Field(min_length=8, max_length=128)
+    hostname: str = Field(min_length=1, max_length=255)
+    machine_guid: str = Field(min_length=1, max_length=128)
+    os_version: str = Field(default="", max_length=128)
+    agent_version: str = Field(default="", max_length=64)
+
+
+class AgentTokenRequest(BaseModel):
+    agent_id: str = Field(min_length=8, max_length=128)
+    agent_secret: str = Field(min_length=16, max_length=256)
+
+
+@app.post("/api/enrollment/tokens")
+def create_enrollment_token(body: EnrollmentTokenCreate, request: Request,
+                            user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Owner issues an enrollment token agents use to self-enroll."""
+    token = secrets.token_urlsafe(24)
+    row = EnrollmentToken(
+        token=token,
+        max_uses=body.max_uses,
+        expires_at=datetime.utcnow() + timedelta(hours=body.expires_in_hours),
+        created_by=user.username,
+    )
+    db.add(row)
+    db.commit()
+    log_audit(db, user, "create_enrollment_token",
+              detail={"max_uses": body.max_uses, "expires_in_hours": body.expires_in_hours},
+              request=request)
+    return {"token": token, "max_uses": row.max_uses, "expires_at": row.expires_at.isoformat()}
+
+
+@app.get("/api/enrollment/tokens")
+def list_enrollment_tokens(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    rows = db.query(EnrollmentToken).order_by(EnrollmentToken.id.desc()).limit(200).all()
+    return [{
+        "id": r.id, "token": r.token, "max_uses": r.max_uses, "uses": r.uses,
+        "expires_at": r.expires_at.isoformat(), "revoked": r.revoked,
+        "usable": r.is_usable(), "created_by": r.created_by,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    } for r in rows]
+
+
+@app.delete("/api/enrollment/tokens/{token_id}")
+def revoke_enrollment_token(token_id: int, request: Request,
+                            user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    row = db.query(EnrollmentToken).filter(EnrollmentToken.id == token_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Token not found")
+    row.revoked = True
+    db.commit()
+    log_audit(db, user, "revoke_enrollment_token", detail={"token_id": token_id}, request=request)
+    return {"status": "revoked"}
+
+
+@app.post("/api/agents/enroll")
+def enroll_agent(body: EnrollRequest, db: Session = Depends(get_db)):
+    """Agent self-enrolls with a valid enrollment token. Returns a generated
+    agent_id and one-time agent_secret (only ever shown here; stored hashed)."""
+    tok = db.query(EnrollmentToken).filter(EnrollmentToken.token == body.token).first()
+    if not tok or not tok.is_usable():
+        raise HTTPException(status_code=403, detail="Invalid, expired, or exhausted enrollment token")
+
+    agent_id = "agt_" + secrets.token_hex(12)
+    agent_secret = secrets.token_urlsafe(32)
+    db.add(Agent(
+        agent_id=agent_id,
+        secret_hash=hash_password(agent_secret),
+        employee_id=body.hostname,
+        hostname=body.hostname,
+        machine_guid=body.machine_guid,
+        os_version=body.os_version,
+        agent_version=body.agent_version,
+    ))
+    tok.uses += 1
+    db.commit()
+    return {"agent_id": agent_id, "agent_secret": agent_secret}
+
+
+@app.post("/api/agents/token")
+def agent_token(body: AgentTokenRequest, db: Session = Depends(get_db)):
+    """Agent exchanges its secret for a short-lived (15 min) JWT."""
+    agent = db.query(Agent).filter(Agent.agent_id == body.agent_id).first()
+    if not agent or agent.revoked or not verify_password(body.agent_secret, agent.secret_hash):
+        raise HTTPException(status_code=401, detail="Invalid agent credentials or revoked")
+    agent.last_token_at = datetime.utcnow()
+    db.commit()
+    return {
+        "access_token": create_agent_token(agent.agent_id),
+        "token_type": "bearer",
+        "expires_in": settings.agent_jwt_expire_minutes * 60,
+    }
+
+
+@app.get("/api/agents")
+def list_agents(user: User = Depends(require_it), db: Session = Depends(get_db)):
+    rows = db.query(Agent).order_by(Agent.id.desc()).limit(500).all()
+    return [{
+        "agent_id": a.agent_id, "hostname": a.hostname, "employee_id": a.employee_id,
+        "machine_guid": a.machine_guid, "os_version": a.os_version,
+        "agent_version": a.agent_version, "revoked": a.revoked,
+        "enrolled_at": a.enrolled_at.isoformat() if a.enrolled_at else None,
+        "last_token_at": a.last_token_at.isoformat() if a.last_token_at else None,
+    } for a in rows]
+
+
+@app.post("/api/agents/{agent_id}/revoke")
+def revoke_agent(agent_id: str, request: Request,
+                 user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Revoke an agent: new token requests and WS connects are refused from now
+    on. (Immediately dropping an already-open socket is a Phase 2 follow-up.)"""
+    agent = db.query(Agent).filter(Agent.agent_id == agent_id).first()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    agent.revoked = True
+    db.commit()
+    log_audit(db, user, "revoke_agent", detail={"agent_id": agent_id}, request=request)
+    return {"status": "revoked"}
 
 
 # ---------- Consent (called by installer/agent, no auth -- pre-login by design) ----------
@@ -502,6 +635,21 @@ async def agent_heartbeat_ws(ws: WebSocket):
             {employee_id, window_title, timestamp} every 60s
             -> categorizes and inserts AppUsageLog
     """
+    # Phase 1.3: require a valid, non-revoked agent JWT (passed as ?token=...).
+    token = ws.query_params.get("token")
+    agent_id = decode_agent_token(token) if token else None
+    if not agent_id:
+        await ws.close(code=1008)  # policy violation
+        return
+    _adb = next(get_db())
+    try:
+        agent = _adb.query(Agent).filter(Agent.agent_id == agent_id).first()
+        if not agent or agent.revoked:
+            await ws.close(code=1008)
+            return
+    finally:
+        _adb.close()
+
     await ws.accept()
     try:
         while True:

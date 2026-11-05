@@ -43,6 +43,8 @@ async def _heartbeat_loop(
     idle_threshold_seconds: int,
     idle_state_threshold_seconds: int,
     window_poll_interval_seconds: int,
+    token_provider=None,
+    ssl_context=None,
 ):
     ws_url = _ws_url_from_http(backend_url)
 
@@ -52,7 +54,12 @@ async def _heartbeat_loop(
 
     while True:
         try:
-            async with websockets.connect(ws_url) as ws:
+            # Phase 1.3: obtain a fresh agent JWT per (re)connect and pass it
+            # as a query param, which the server requires on this WebSocket.
+            connect_url = ws_url
+            if token_provider is not None:
+                connect_url = f"{ws_url}?token={token_provider()}"
+            async with websockets.connect(connect_url, ssl=ssl_context) as ws:
                 while True:
                     now = time.time()
                     idle_seconds = get_idle_seconds_safe()
@@ -113,6 +120,8 @@ def start_heartbeat_thread(
     idle_threshold_seconds: int = 60,
     idle_state_threshold_seconds: int = IDLE_STATE_THRESHOLD_SECONDS_DEFAULT,
     window_poll_interval_seconds: int = 60,
+    token_provider=None,
+    ssl_context=None,
 ) -> threading.Thread:
     def _run():
         asyncio.run(_heartbeat_loop(
@@ -122,6 +131,8 @@ def start_heartbeat_thread(
             idle_threshold_seconds,
             idle_state_threshold_seconds,
             window_poll_interval_seconds,
+            token_provider,
+            ssl_context,
         ))
 
     t = threading.Thread(target=_run, daemon=True)
