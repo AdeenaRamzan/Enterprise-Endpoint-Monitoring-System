@@ -66,6 +66,10 @@ class User(Base):
     active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    # TOTP 2FA (Phase 1 tail / D-009). NULL = not set up.
+    # When set, login returns a partial token requiring TOTP verification.
+    totp_secret = Column(String, nullable=True)
+
     # For Manager/Viewer roles: which employees they're allowed to see.
     # Empty list for IT/SuperAdmin means "all" (enforced in RBAC layer).
     managed_employee_ids = Column(JSON, default=list)

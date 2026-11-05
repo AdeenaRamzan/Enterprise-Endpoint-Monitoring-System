@@ -17,8 +17,10 @@ from auth import (
     clear_login_failures,
     create_access_token,
     create_agent_token,
+    create_totp_pending_token,
     decode_agent_token,
     decode_token,
+    decode_totp_pending_token,
     get_current_user,
     hash_password,
     login_is_locked,
@@ -233,6 +235,16 @@ def _do_login(db: Session, username: str, password: str, request: Request) -> di
         user.password_hash = hash_password(password)
         db.commit()
 
+    # TOTP 2FA gate (D-009): if the user has TOTP enabled, don't issue
+    # a full token yet — return a short-lived partial token that must be
+    # exchanged via /api/auth/totp/verify with a valid TOTP code.
+    if user.totp_secret:
+        return {
+            "requires_totp": True,
+            "totp_token": create_totp_pending_token(user),
+            "token_type": "bearer",
+        }
+
     return {
         "access_token": create_access_token(user),
         "token_type": "bearer",
@@ -265,7 +277,98 @@ def api_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         "role": user.role.value,
         "display_name": user.display_name,
         "org_name": get_setting(db, "org_name", "Cyber Monitor"),
+        "totp_enabled": bool(user.totp_secret),
     }
+
+
+# ---------- TOTP 2FA endpoints (Phase 1 tail / D-009) ----------
+
+class TotpSetupResponse(BaseModel):
+    secret: str
+    provisioning_uri: str
+
+
+@app.post("/api/auth/totp/setup")
+def totp_setup(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Generate a TOTP secret for the current user. Returns the secret and
+    a provisioning URI the client can render as a QR code.  The secret is
+    NOT saved yet — the client must confirm with /api/auth/totp/confirm."""
+    from totp import generate_totp_secret, get_provisioning_uri
+
+    secret = generate_totp_secret()
+    org_name = get_setting(db, "org_name", "Cyber Monitor")
+    uri = get_provisioning_uri(secret, user.username, org_name)
+    return {"secret": secret, "provisioning_uri": uri}
+
+
+class TotpConfirmRequest(BaseModel):
+    secret: str = Field(min_length=16, max_length=64)
+    code: str = Field(min_length=6, max_length=6)
+
+
+@app.post("/api/auth/totp/confirm")
+def totp_confirm(
+    body: TotpConfirmRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm TOTP setup by verifying the first code. Saves the secret on
+    success so subsequent logins require a TOTP code."""
+    from totp import verify_totp_code
+
+    if not verify_totp_code(body.secret, body.code):
+        raise HTTPException(status_code=400, detail="Invalid TOTP code. Check your authenticator app and try again.")
+    user.totp_secret = body.secret
+    db.commit()
+    log_audit(db, user, "totp_enabled", request=request)
+    return {"status": "totp_enabled"}
+
+
+class TotpVerifyRequest(BaseModel):
+    totp_token: str = Field(min_length=1)
+    code: str = Field(min_length=6, max_length=6)
+
+
+@app.post("/api/auth/totp/verify")
+def totp_verify(body: TotpVerifyRequest, request: Request, db: Session = Depends(get_db)):
+    """Exchange a totp_pending token + valid TOTP code for a full access token.
+    Called after login when the user has 2FA enabled."""
+    from totp import verify_totp_code
+
+    username = decode_totp_pending_token(body.totp_token)
+    if not username:
+        raise HTTPException(status_code=401, detail="Invalid or expired TOTP token")
+    user = db.query(User).filter(User.username == username, User.active == True).first()  # noqa: E712
+    if not user or not user.totp_secret:
+        raise HTTPException(status_code=401, detail="User not found or TOTP not configured")
+    if not verify_totp_code(user.totp_secret, body.code):
+        raise HTTPException(status_code=401, detail="Invalid TOTP code")
+    log_audit(db, user, "totp_verified", request=request)
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer",
+        "role": user.role.value,
+        "display_name": user.display_name,
+    }
+
+
+@app.delete("/api/auth/totp")
+def totp_disable(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Disable TOTP for the current user. Owner (SuperAdmin) cannot disable
+    TOTP — it is required for that role."""
+    if user.role == Role.SUPERADMIN:
+        raise HTTPException(status_code=403, detail="TOTP is required for Owner accounts and cannot be disabled")
+    if not user.totp_secret:
+        raise HTTPException(status_code=400, detail="TOTP is not enabled")
+    user.totp_secret = None
+    db.commit()
+    log_audit(db, user, "totp_disabled", request=request)
+    return {"status": "totp_disabled"}
 
 
 # ---------- First-run setup wizard (Phase 1.7) ----------

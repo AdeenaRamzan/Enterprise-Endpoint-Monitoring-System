@@ -143,6 +143,32 @@ def decode_agent_token(token: str) -> str | None:
     return payload.get("sub")
 
 
+# ---------------------------------------------------------------------------
+# TOTP partial tokens (Phase 1 tail / D-009). When a user with TOTP enabled
+# logs in, they get a short-lived "totp_pending" token instead of a full one.
+# The client then presents the TOTP code + this token to /api/auth/totp/verify
+# to receive the real access token.
+# ---------------------------------------------------------------------------
+def create_totp_pending_token(user: User) -> str:
+    payload = {
+        "sub": user.username,
+        "typ": "totp_pending",
+        "exp": datetime.utcnow() + timedelta(minutes=5),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_totp_pending_token(token: str) -> str | None:
+    """Return the username from a valid totp_pending token, or None."""
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    except JWTError:
+        return None
+    if payload.get("typ") != "totp_pending":
+        return None
+    return payload.get("sub")
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     payload = decode_token(token)
     username = payload.get("sub")

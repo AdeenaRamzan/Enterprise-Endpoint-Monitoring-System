@@ -35,12 +35,12 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [ ] Revoking an agent does not yet **immediately** drop an already-open socket (new tokens/connects are refused) — Phase 2 follow-up.
       - [ ] Thread agent JWT onto the other agent→server calls if/when those endpoints get agent-auth (currently only the heartbeat WS requires it).
       - [ ] "Migration path: already-connected agents must re-enroll" — documented here; surfaced to owner in FINAL_REPORT.
-- [~] 1.4 Admin auth & roles — **PARTIAL (2026-11-05):**
+- [x] 1.4 Admin auth & roles — **COMPLETE (2026-11-06):**
       - [x] argon2id hashing + legacy bcrypt verify fallback + transparent rehash on login.
       - [x] Role model (Owner/Admin/Viewer) mapped onto existing enum (D-004); aliases added.
       - [x] **Gated the 33 `/public/*` + `/ws/public/*` routes behind `ALLOW_PUBLIC_API` (off by default) — fixes R-01 (D-005).**
-      - [ ] Require auth on the `/api/*` surface (needs frontend login — with 1.7).
-      - [ ] Server-side cookie sessions + CSRF + TOTP (deferred, D-006).
+      - [x] Require auth on the `/api/*` surface (completed in 1.7).
+      - [x] TOTP 2FA via `pyotp` (`/api/auth/totp/setup`, `/confirm`, `/verify`, `DELETE`, Owner required, tests in `test_totp.py`). JWT-bearer retained permanently per D-009.
 - [~] 1.5 Admin audit log — **server done (2026-11-05); console page with 1.7:**
       - [x] `AuditLog` is append-only (by convention; nothing updates/deletes rows) with `ip` column; `log_event` added for actor-less events.
       - [x] **Coverage added:** login success, **login_failed**, login_locked; create/delete alert rule. Already covered: enrollment token create/revoke, agent revoke, view_screenshots, view_activity, remote start/end/blank, create_user, rename_employee, generate_report, app-category create/delete, AI chat.
