@@ -1,0 +1,104 @@
+# Progress
+
+Source of truth for resuming work. Tick each task with date + one-line note. See `PRODUCT_PLAN.md` for full detail, `DECISIONS.md` for choices, `AUDIT.md` for the baseline.
+
+**Branch:** `product-hardening` (never push — owner reviews & pushes).
+
+---
+
+## Phase 0 — Audit & baseline
+- [x] 0.1 Inventory → `docs/AUDIT.md` — 2026-11-05: components, ~80 routes, 3 UIs mapped.
+- [x] 0.2 Risk list → `docs/AUDIT.md` — 2026-11-05: R-01..R-10, Critical=unauth `/public/*`, no TLS, no agent auth.
+- [ ] 0.3 Restructure repo (`backend/`→`server/`; add `tools/ tests/ docs/`) and update paths.
+- [ ] 0.4 Tooling: ruff, pytest, `.gitignore`, `.env.example`, pinned deps, README dev-setup.
+- [ ] 0.5 Dev mode: agent runs as plain console process (`python -m agent --dev --server ...`).
+- [ ] 0.6 Smoke tests: server starts, agent connects, activity event reaches DB, console loads.
+- [x] 0.7 Create `PROGRESS.md` + `DECISIONS.md` — 2026-11-05.
+
+**Acceptance:** AUDIT.md exists ✅; tests pass; lint clean/baselined; app behaves as before.
+
+## Phase 1 — Security foundation
+- [ ] 1.1 Config via pydantic-settings; remove hardcoded IP/port/secret.
+- [ ] 1.2 TLS: `tools/gen_certs.py`, HTTPS/WSS, agent pins CA fingerprint.
+- [ ] 1.3 Enrollment: tokens, `/api/agents/enroll`, DPAPI secret, 15-min JWT, revoke.
+- [ ] 1.4 Admin auth & roles (Owner/Admin/Viewer), argon2, sessions, CSRF, TOTP; enforce on every route + WS. **Remove/gate the 33 `/public/*` routes (R-01).**
+- [ ] 1.5 Admin audit log (`admin_actions`) + console page.
+- [ ] 1.6 Hardening: slowapi rate limits, lockout, CORS, security headers, size limits, Pydantic validation, output escaping, pip-audit.
+- [ ] 1.7 First-run wizard (create Owner, gen certs, org name); no default creds.
+
+## Phase 2 — Agent architecture
+- [ ] 2.1 Split agent: `cm-service` (SYSTEM) + `cm-helper` (session); dev mode runs both.
+- [ ] 2.2 IPC named pipe (ACL SYSTEM+user), versioned JSON schema + tests.
+- [ ] 2.3 Document lock-screen/UAC not captured in v1.
+- [ ] 2.4 Offline queue (SQLite, 200 MB cap, oldest-first).
+- [ ] 2.5 Resilience: 15s heartbeat, backoff+jitter, JWT refresh.
+- [ ] 2.6 Policy push (per-group/agent), live apply.
+- [ ] 2.7 Resource budget logging (idle CPU <2%, RAM <150 MB).
+- [ ] 2.8 Rotating logs in ProgramData, level by policy.
+- [ ] 2.9 Service recovery; stop/uninstall needs admin.
+- [ ] 2.10 Tray icon with active-feature menu.
+- [ ] 2.11 Server discovery (dev dialog kept; installed reads config).
+
+## Phase 3 — Packaging, installer, updates
+- [ ] 3.1 Nuitka standalone build (`tools/build_agent.ps1`) + version info/icon (PyInstaller onedir fallback).
+- [ ] 3.2 Inno Setup `installer/agent.iss` + silent params + `docs/DEPLOYMENT.md`.
+- [ ] 3.3 Signing prep: `tools/sign.ps1` + `docs/SIGNING.md`.
+- [ ] 3.4 Signed auto-update: keygen, `publish_update.py`, manifest, agent verify+rollback, tests.
+- [ ] 3.5 `docs/AV_TESTS.md`.
+
+## Phase 4 — Streaming & scale
+- [ ] 4.1 Stream modes (Off/Grid/Focus), viewer-subscription controlled.
+- [ ] 4.2 Adaptive quality, drop frames.
+- [ ] 4.3 Skip unchanged frames (downsampled hash).
+- [ ] 4.4 Binary WebSocket frames.
+- [ ] 4.5 Postgres + Alembic; indexes on `(agent_id, ts)`; SQLite still works.
+- [ ] 4.6 Screenshot storage on disk (dated + thumbnails) behind `Storage` interface.
+- [ ] 4.7 Load test `tools/fake_agent.py` → `docs/LOAD_TEST.md`.
+
+## Phase 5 — Privacy by design
+- [ ] 5.1 Consent per Windows user (versioned, re-prompt on change).
+- [ ] 5.2 Data minimization + tests proving forbidden data never stored.
+- [ ] 5.3 Work hours gating.
+- [ ] 5.4 Remote-control banner + optional "must allow".
+- [ ] 5.5 Nightly retention job (logged).
+- [ ] 5.6 Employee data export + delete (Owner, audited).
+- [ ] 5.7 Optional screenshot encryption at rest (Fernet).
+- [ ] 5.8 `docs/PRIVACY_DESIGN.md`.
+
+## Phase 6 — Product features & licensing
+- [ ] 6.1 Groups/departments + per-group policy + admin scoping.
+- [ ] 6.2 Alert channels (console/SMTP/webhook/Slack) + test button.
+- [ ] 6.3 Reports (daily/weekly, CSV + PDF via reportlab, optional email).
+- [ ] 6.4 Console polish (search/filter/pagination/empty+error states/responsive/a11y).
+- [ ] 6.5 Licensing (Ed25519 offline, seat enforcement, 14-day grace, trial 10/30) + tests.
+- [ ] 6.6 Settings pages (SMTP, retention, consent text, branding, license, users).
+
+## Phase 7 — Quality, CI, ops
+- [ ] 7.1 ≥80% coverage on auth/enrollment/roles/licensing/retention/update/privacy.
+- [ ] 7.2 CI `.github/workflows/ci.yml` (Ubuntu lint/test/pip-audit; Windows build).
+- [ ] 7.3 Deployment: docker-compose (server/Postgres/Caddy), install scripts, `/healthz`.
+- [ ] 7.4 Backups `tools/backup.py` + `docs/BACKUP_RESTORE.md`.
+- [ ] 7.5 Versioning: semver, CHANGELOG, handshake compat check.
+
+## Phase 8 — Technical documentation
+- [ ] 8.1 INSTALL / ADMIN_GUIDE / EMPLOYEE_FAQ / TROUBLESHOOTING / SECURITY_OVERVIEW.
+- [ ] 8.2 `docs/DATA_INVENTORY.md` generated from code.
+- [ ] 8.3 Editable notice text (consent/tray/banner from config/DB).
+
+## Phase 9 — Release readiness
+- [ ] 9.1 `docs/RELEASE_CHECKLIST.md`.
+- [ ] 9.2 `tools/seed_demo.py`.
+- [ ] 9.3 Update `README.md`.
+
+## Final
+- [ ] Write `docs/FINAL_REPORT.md`.
+
+---
+
+## Needs owner
+_(Blockers requiring the owner. Populated as encountered.)_
+- Review the `product-hardening` branch and push it (owner only — Claude never pushes).
+- (more added during Phases 2–3: VM tests, AV tests, code-signing decision, back up Ed25519 keys, install missing tools.)
+
+## Notes
+- 2026-11-05: Branch `product-hardening` created. Phase 0 docs scaffolding in place. Owner chose Next.js frontend as the console (D-001).
