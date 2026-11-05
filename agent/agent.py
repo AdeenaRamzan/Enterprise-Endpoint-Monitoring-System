@@ -42,6 +42,16 @@ BACKEND_WS_URL = f"ws://{SERVER_IP}:8000/ws/agent_heartbeat"
 # server on localhost. Toggled by --dev.
 DEV_MODE = False
 
+# TLS CA pinning (Phase 1.2). When the server URL is https, the agent must be
+# given the private CA cert and its pinned fingerprint; it then verifies only
+# against that CA. VERIFY is what we pass to requests' ``verify=``:
+#   - a CA file path (https, pinned),
+#   - True (https with system trust — not used on-prem but allowed), or
+#   - None/True default. For http (dev) TLS is not used.
+CA_CERT_PATH: str | None = None
+CA_FINGERPRINT: str | None = None
+VERIFY = True  # value passed to requests verify=
+
 
 def configure_server(server_url: str) -> None:
     """Point the agent at a different server at runtime.
@@ -191,6 +201,7 @@ def log_consent_to_backend():
                     "policy_version": POLICY_VERSION,
                 },
                 timeout=10,
+                verify=VERIFY,
             )
             resp.raise_for_status()
             CONSENT_MARKER.write_text(resp.json()["accepted_at"])
@@ -233,6 +244,7 @@ def capture_and_upload_loop(screenshot_boost: ScreenshotBoost = None):
                                 data={"employee_id": EMPLOYEE_ID, "captured_at": captured_at},
                                 files={"file": (local_path.name, f, "image/png")},
                                 timeout=15,
+                                verify=VERIFY,
                             )
                         if resp.status_code == 200 and DELETE_AFTER_UPLOAD:
                             local_path.unlink(missing_ok=True)
@@ -274,17 +286,61 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="Server base URL, e.g. http://localhost:8000 "
         "(overrides the built-in default; also CM_SERVER_URL).",
     )
+    parser.add_argument(
+        "--cacert",
+        metavar="PATH",
+        default=os.getenv("CM_CA_CERT"),
+        help="Path to the pinned CA certificate (required for https servers; "
+        "also CM_CA_CERT).",
+    )
+    parser.add_argument(
+        "--cafp",
+        metavar="sha256:...",
+        default=os.getenv("CM_CA_FP"),
+        help="Pinned CA SHA-256 fingerprint from tools/gen_certs.py "
+        "(required for https servers; also CM_CA_FP).",
+    )
     return parser.parse_args(argv)
+
+
+def setup_tls_pinning() -> None:
+    """Validate and apply CA pinning when talking to an https server.
+
+    Exits the process if an https server is configured without a valid pinned
+    CA — the agent must never fall back to unverified TLS.
+    """
+    global VERIFY
+    if not BACKEND_HTTP_URL.lower().startswith("https://"):
+        VERIFY = True  # http (dev): TLS not in use
+        return
+    try:
+        from tls_pin import requests_verify
+    except ImportError:
+        print("[agent] FATAL: tls_pin module unavailable; cannot verify https server.")
+        sys.exit(2)
+    if not CA_CERT_PATH or not CA_FINGERPRINT:
+        print("[agent] FATAL: https server requires --cacert and --cafp (CA pinning).")
+        sys.exit(2)
+    try:
+        VERIFY = requests_verify(CA_CERT_PATH, CA_FINGERPRINT)
+    except Exception as e:
+        print(f"[agent] FATAL: CA pin check failed: {e}")
+        sys.exit(2)
+    print(f"[agent] TLS CA pinned OK ({CA_FINGERPRINT[:23]}...)")
 
 
 def main(argv=None):
     args = parse_args(argv)
-    global DEV_MODE
+    global DEV_MODE, CA_CERT_PATH, CA_FINGERPRINT
     DEV_MODE = args.dev
+    CA_CERT_PATH = args.cacert
+    CA_FINGERPRINT = args.cafp
     if args.server:
         configure_server(args.server)
     elif DEV_MODE:
         configure_server("http://localhost:8000")
+
+    setup_tls_pinning()
 
     try:
         if not show_consent_dialog():

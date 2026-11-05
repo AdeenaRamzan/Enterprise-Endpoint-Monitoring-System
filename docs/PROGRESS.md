@@ -19,7 +19,12 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
 
 ## Phase 1 — Security foundation
 - [x] 1.1 Config — 2026-11-05: env-aware `config.py`, prod fail-fast on default/short JWT secret, `allow_public_api`/CORS/body-size/HSTS/lockout settings; dev-only admin seed (fixes R-11). Tests in `test_config.py`.
-- [ ] 1.2 TLS: `tools/gen_certs.py`, HTTPS/WSS, agent pins CA fingerprint.
+- [~] 1.2 TLS — **PARTIAL (2026-11-05):**
+      - [x] `tools/gen_certs.py` — local CA + server cert (SANs), prints pinned CA SHA-256 fingerprint. Tested.
+      - [x] Agent CA pinning (`agent/tls_pin.py` + wired into `agent.py`): verifies the CA file against the pinned fingerprint and refuses https without a valid pin (exit 2). Agent's own requests use `verify=`. Tested (round-trip, wrong-fp, swapped-CA, colon format).
+      - [x] HTTPS/WSS serving: run `uvicorn main:app --port 8443 --ssl-keyfile certs/server.key --ssl-certfile certs/server.crt` (documented; no code change needed).
+      - [ ] Thread `verify=`/ssl context through `heartbeat_client.py`, `activity_monitor.py`, `remote_control.py` (mechanical; they currently do their own requests/websocket calls).
+      - [ ] Flip default server port/scheme to 8443 in installer/compose once enrollment (1.3) lands.
 - [ ] 1.3 Enrollment: tokens, `/api/agents/enroll`, DPAPI secret, 15-min JWT, revoke.
 - [~] 1.4 Admin auth & roles — **PARTIAL (2026-11-05):**
       - [x] argon2id hashing + legacy bcrypt verify fallback + transparent rehash on login.
