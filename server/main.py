@@ -67,24 +67,29 @@ app = FastAPI(title="Monitoring Backend - Full")
 
 @app.on_event("startup")
 async def startup():
+    # Refuse to start in production with an insecure config (Phase 1.1).
+    settings.validate_production()
+
     STORAGE_ROOT.mkdir(exist_ok=True, parents=True)
     init_db()
     await console_manager.start_redis_listener()
     asyncio.create_task(alert_engine_loop())
     asyncio.create_task(daily_report_scheduler_loop())
 
-    # Bootstrap a SuperAdmin on first run if none exists, so there's always
-    # a way in. Change this password immediately in a real deployment.
-    db = next(get_db())
-    if not db.query(User).filter(User.role == Role.SUPERADMIN).first():
-        db.add(User(
-            username="admin",
-            password_hash=hash_password("changeme123"),
-            role=Role.SUPERADMIN,
-            display_name="Default Admin",
-        ))
-        db.commit()
-    db.close()
+    # Dev convenience only: seed a SuperAdmin so there's a way in locally.
+    # In production there are NO default credentials (Phase 1.7 first-run
+    # wizard creates the Owner); seeding is gated on dev to fix risk R-11.
+    if settings.is_dev:
+        db = next(get_db())
+        if not db.query(User).filter(User.role == Role.SUPERADMIN).first():
+            db.add(User(
+                username="admin",
+                password_hash=hash_password("changeme123"),
+                role=Role.SUPERADMIN,
+                display_name="Default Admin (dev only)",
+            ))
+            db.commit()
+        db.close()
 
 
 # ---------- Auth ----------
