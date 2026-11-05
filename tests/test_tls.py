@@ -54,3 +54,24 @@ def test_fingerprint_tolerates_colon_format(tmp_path):
     hex_part = fp.split(":", 1)[1]
     colon_fmt = ":".join(hex_part[i:i + 2] for i in range(0, len(hex_part), 2))
     assert tls_pin.verify_pinned_ca(tmp_path / "ca.crt", colon_fmt)
+
+
+def test_setup_status_includes_tls_info(client):
+    r = client.get("/api/setup/status")
+    assert r.status_code == 200
+    data = r.json()
+    assert "tls_configured" in data
+    assert isinstance(data["tls_configured"], bool)
+
+
+def test_setup_certs_endpoint(client, admin_token):
+    r = client.post(
+        "/api/setup/certs",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"hosts": ["localhost", "127.0.0.1", "monitor.local"]},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "ok"
+    assert data["ca_fingerprint"].startswith("sha256:")
+    assert "monitor.local" in data["hosts"]

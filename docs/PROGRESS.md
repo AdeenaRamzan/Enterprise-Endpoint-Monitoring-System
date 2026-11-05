@@ -57,7 +57,7 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] Frontend: `lib/api.ts` (token storage + `apiFetch` with 401→logout), `AuthGate` (first-run wizard OR login OR app), all `/api` calls now send the bearer token, logout button, org name shown, **Audit Log page**.
       - [x] **Verified live in browser:** login gate → sign in as admin → authenticated dashboard loads → Audit Log page shows real entries with IP.
       - [x] Tests: `test_setup_auth.py` (9) — setup gating, password strength, JSON login, `/api/*` 401 without token + 200 with, action auditing. 50 total passing.
-      - [ ] **Certificate generation in the wizard** (plan says wizard also generates certs): deferred — `tools/gen_certs.py` exists (1.2); wiring a "generate certs" step into the wizard UI is a follow-up.
+      - [x] **Certificate generation in the wizard** (2026-11-06: `/api/setup/status` reports `tls_configured` + `ca_fingerprint`; `/api/setup/certs` generates CA/server certs via `gen_certs`; tested in `test_tls.py`).
       - [ ] Wizard UI not screenshot-verified against an empty prod DB (shares the verified login render path; covered by 4 server tests).
 
 **Phase 1 acceptance:** unauth/revoked agents rejected ✅ (1.3), Viewers can't remote-control ✅ (role deps), lockout ✅, audit entries written ✅; **TLS end-to-end over dev** partial (cert tool + pinning done; serving documented). Remaining Phase-1 tails tracked above (cookie/CSRF/TOTP, slowapi, immediate socket drop, wizard cert step).

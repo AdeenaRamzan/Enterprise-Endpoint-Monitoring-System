@@ -403,9 +403,51 @@ def _owner_exists(db: Session) -> bool:
 @app.get("/api/setup/status")
 def setup_status(db: Session = Depends(get_db)):
     """Public: tells the console whether first-run setup is required."""
+    certs_dir = Path("certs")
+    has_tls = (certs_dir / "server.crt").exists() and (certs_dir / "server.key").exists()
+    fp_file = certs_dir / "ca_fingerprint.txt"
+    ca_fp = fp_file.read_text().strip() if fp_file.exists() else None
     return {
         "needs_setup": not _owner_exists(db),
         "org_name": get_setting(db, "org_name", "Cyber Monitor"),
+        "tls_configured": has_tls,
+        "ca_fingerprint": ca_fp,
+    }
+
+
+class CertGenerateRequest(BaseModel):
+    hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
+
+
+@app.post("/api/setup/certs")
+@limiter.limit(settings.rate_limit_sensitive)
+def setup_certs(body: CertGenerateRequest, request: Request, db: Session = Depends(get_db)):
+    """Generate local CA + server certificate for TLS serving (Phase 1.2/1.7).
+    Accessible during first-run setup before owner exists, or by Owner once setup."""
+    if _owner_exists(db):
+        auth_header = request.headers.get("Authorization")
+        if not auth_header or not auth_header.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Authentication required")
+        user = get_current_user(auth_header.split(" ", 1)[1], db)
+        if user.role != Role.SUPERADMIN:
+            raise HTTPException(status_code=403, detail="Owner authorization required")
+
+    import sys
+    tools_dir = Path(__file__).resolve().parent.parent / "tools"
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+    import gen_certs
+
+    certs_dir = Path("certs")
+    fp = gen_certs.generate(certs_dir, body.hosts or ["localhost", "127.0.0.1"])
+    return {
+        "status": "ok",
+        "ca_fingerprint": fp,
+        "hosts": body.hosts or ["localhost", "127.0.0.1"],
+        "instructions": (
+            "Certificates generated in ./certs. Serve HTTPS with: "
+            "uvicorn main:app --port 8443 --ssl-keyfile certs/server.key --ssl-certfile certs/server.crt"
+        ),
     }
 
 

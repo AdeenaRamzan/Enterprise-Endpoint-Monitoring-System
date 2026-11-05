@@ -49,6 +49,8 @@ tools/private/
 *.crt
 *.pfx
 .cybermonitor-keys/
+certs/
+server/certs/
 
 
 # IDE & OS
