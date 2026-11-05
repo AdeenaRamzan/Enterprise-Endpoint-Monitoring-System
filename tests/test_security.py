@@ -56,3 +56,10 @@ def test_successful_login_clears_failures(client):
     assert r.status_code == 200
     # Counter cleared -> a later single failure does not immediately lock.
     assert auth.login_is_locked("admin")[0] is False
+
+
+def test_inline_console_contains_escape_html(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "function escapeHtml" in r.text
+

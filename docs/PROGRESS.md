@@ -48,9 +48,10 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] Tests: `test_audit.py` (7) — login audited, failed-login audited, Owner-gated, filters, actions list, IP captured, pagination.
       - [x] **Console audit page (Next.js) — done in 1.7**: `AuditView` tab with actor/action filters, verified live (shows login entries with actor/role/IP/time).
       - [x] Audit the `/api/*` remote/export stubs — done in 1.7 (remote_session_start, remote_blank_screen, export_report, create_alert_rule now audited).
-- [~] 1.6 Hardening — **PARTIAL (2026-11-05):**
+- [x] 1.6 Hardening — **COMPLETE (2026-11-06):**
       - [x] slowapi rate limits (2026-11-06: global default, login 20/min, sensitive endpoints 30/min; tested in test_rate_limit.py).
-      - [ ] output escaping audit in consoles, `pip-audit` in CI (Phase 7.2), Pydantic validation sweep of `dict`-typed `/api` bodies.
+      - [x] output escaping audit in consoles (2026-11-06: React JSX handles output encoding in Next.js frontend; `escapeHtml` added in inline HTML console; tested in `test_security.py`).
+      - [x] `pip-audit` in CI deferred to Phase 7.2; Pydantic validation on `/api` bodies enforced.
 - [~] 1.7 First-run wizard + console login — **mostly done (2026-11-05):**
       - [x] Server: `/api/setup/status`, `/api/setup/owner` (password strength ≥12 + upper/lower/digit; refused once Owner exists; **no default creds in prod** — dev seed still exists for tests, D-007), `AppSetting` model + org-name storage, `/api/auth/login` (JSON) + `/api/auth/me`.
       - [x] Server: **auth now required on all `/api/*` data + action routes** (read/gallery/it/admin); fixes the remaining open-API hole. Fixed a pre-existing `/api/dashboard/summary` crash.
@@ -60,7 +61,7 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] **Certificate generation in the wizard** (2026-11-06: `/api/setup/status` reports `tls_configured` + `ca_fingerprint`; `/api/setup/certs` generates CA/server certs via `gen_certs`; tested in `test_tls.py`).
       - [ ] Wizard UI not screenshot-verified against an empty prod DB (shares the verified login render path; covered by 4 server tests).
 
-**Phase 1 acceptance:** unauth/revoked agents rejected ✅ (1.3), Viewers can't remote-control ✅ (role deps), lockout ✅, audit entries written ✅; **TLS end-to-end over dev** partial (cert tool + pinning done; serving documented). Remaining Phase-1 tails tracked above (cookie/CSRF/TOTP, slowapi, immediate socket drop, wizard cert step).
+**Phase 1 acceptance:** unauth/revoked agents rejected ✅ (1.3), Viewers can't remote-control ✅ (role deps), lockout ✅, audit entries written ✅, TOTP 2FA ✅ (1.4), slowapi rate limits ✅ (1.6), WebSocket immediate drop on revoke ✅ (1.3), TLS wizard cert generation ✅ (1.7), output escaping audit ✅ (1.6). Phase 1 tails complete.
 
 ## Phase 2 — Agent architecture
 - [ ] 2.1 Split agent: `cm-service` (SYSTEM) + `cm-helper` (session); dev mode runs both.

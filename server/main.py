@@ -2666,6 +2666,17 @@ def index_web_ui():
     <script>
         let activeTab = 'overview';
 
+        // HTML Output Escaping (Phase 1.6 hardening / XSS prevention)
+        function escapeHtml(str) {
+            if (str === null || str === undefined) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
         // Local Time Formatter Function
         function formatLocalTime(isoStr) {
             if (!isoStr) return '—';
