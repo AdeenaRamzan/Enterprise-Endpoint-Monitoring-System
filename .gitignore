@@ -29,10 +29,26 @@ wheels/
 *.db
 *.sqlite3
 backend/*.db
+server/*.db
 storage/
 backend/storage/
+server/storage/
 *.log
 agent/*.log
+
+# Tooling caches
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets, keys & certificates (never commit)
+tools/private/
+*.pem
+*.key
+*.crt
+*.pfx
+.cybermonitor-keys/
 
 
 # IDE & OS

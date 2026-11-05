@@ -6,13 +6,25 @@ shortcut and sees the grid -- no re-login friction (see session_store.py).
 """
 
 import sys
+
+from PyQt6.QtCore import QSize, Qt, QTimer
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QLineEdit, QPushButton, QScrollArea, QFrame, QListWidget, QListWidgetItem,
-    QStackedWidget, QDialog
+    QApplication,
+    QDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QPushButton,
+    QScrollArea,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
 )
-from PyQt6.QtCore import Qt, QTimer, QSize
-from PyQt6.QtGui import QColor, QPalette, QPixmap
 
 STATUS_COLORS = {"active": "#2e7d32", "idle": "#f9a825", "offline": "#c62828"}
 STATUS_LABELS = {"active": "Active now", "idle": "Idle", "offline": "Offline"}

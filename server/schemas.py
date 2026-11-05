@@ -4,10 +4,9 @@ Used for WebSocket payload validation and REST API responses.
 """
 
 from datetime import date, datetime
-from typing import List, Literal, Optional
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
-
+from pydantic import BaseModel, Field
 
 # ============================================================
 # WebSocket Payloads (Agent -> Backend)
@@ -18,7 +17,7 @@ class HeartbeatPayload(BaseModel):
     msg_type: Literal["heartbeat"] = "heartbeat"
     employee_id: str
     status: Literal["active", "idle"]
-    active_app: Optional[str] = None
+    active_app: str | None = None
 
 
 class IdleStateChangePayload(BaseModel):
@@ -67,8 +66,8 @@ class IdleTimePeriodResponse(BaseModel):
     id: int
     employee_id: str
     started_at: datetime
-    ended_at: Optional[datetime] = None
-    duration_seconds: Optional[float] = None
+    ended_at: datetime | None = None
+    duration_seconds: float | None = None
 
     class Config:
         from_attributes = True
@@ -128,7 +127,7 @@ class ProductivityStatsResponse(BaseModel):
     communication_minutes: float
     uncategorized_minutes: float
     productivity_percentage: float = Field(..., ge=0.0, le=100.0)
-    top_apps: List[dict]
+    top_apps: list[dict]
     idle_periods_count: int
 
 

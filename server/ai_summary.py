@@ -17,16 +17,18 @@ should only be used for development/testing.
 import asyncio
 import traceback
 from collections import Counter
-from datetime import date, datetime, time as dtime, timedelta
-from typing import Optional
-
-from sqlalchemy.orm import Session
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
 
 from config import settings
 from models import (
-    SessionLocal, Employee, IdleTimePeriod, AppUsageLog, DailyReport, AppCategory,
+    AppUsageLog,
+    DailyReport,
+    Employee,
+    IdleTimePeriod,
+    SessionLocal,
 )
-
+from sqlalchemy.orm import Session
 
 # ============================================================
 # Data Aggregation (query raw logs -> structured stats)
@@ -187,8 +189,8 @@ def _build_langchain_chain():
 
     Uses ChatOllama (default, on-premise) or ChatGroq (cloud, for dev/testing).
     """
-    from langchain_core.prompts import ChatPromptTemplate
     from langchain_core.output_parsers import JsonOutputParser
+    from langchain_core.prompts import ChatPromptTemplate
 
     system_message = (
         "You are an enterprise productivity analyst AI. You analyze employee "
@@ -274,7 +276,7 @@ def _fallback_summary(stats: dict) -> dict:
 
 def generate_daily_report(
     employee_id: str,
-    report_date: Optional[date] = None,
+    report_date: date | None = None,
     force: bool = False,
 ) -> dict:
     """Generate an AI productivity report for one employee for one day.
@@ -339,7 +341,7 @@ def generate_daily_report(
                 raise ValueError(f"LLM returned unexpected format: {ai_result}")
         except Exception as e:
             print(f"[ai_summary] LLM call failed for {employee_id} on {report_date}: {e}")
-            print(f"[ai_summary] Using template-based fallback")
+            print("[ai_summary] Using template-based fallback")
             ai_result = _fallback_summary(stats)
 
         summary_text = str(ai_result.get("summary", ""))
@@ -423,7 +425,7 @@ async def daily_report_scheduler_loop():
     window means reports fire within 1 minute of the target time."""
     target_hour = settings.daily_report_hour
     target_minute = settings.daily_report_minute
-    last_run_date: Optional[date] = None
+    last_run_date: date | None = None
 
     print(f"[ai_summary] Scheduler started. Daily reports at {target_hour:02d}:{target_minute:02d} server-local time")
 
@@ -470,14 +472,14 @@ async def daily_report_scheduler_loop():
 # Q&A Interactive Intelligence Assistant (Step 1)
 # ============================================================
 
-def ask_employee_activity_llm(employee_id: str, question: str, target_date: Optional[date] = None) -> str:
+def ask_employee_activity_llm(employee_id: str, question: str, target_date: date | None = None) -> str:
     """
     Queries AppUsageLog and IdleTimePeriod records for an employee for the target day,
     formats them into structured context, and runs a LangChain LCEL chain with ChatOllama/ChatGroq.
     Includes an automatic heuristic fallback if the LLM backend is offline.
     """
-    from langchain_core.prompts import ChatPromptTemplate
     from langchain_core.output_parsers import StrOutputParser
+    from langchain_core.prompts import ChatPromptTemplate
 
     if target_date is None:
         target_date = date.today()

@@ -10,7 +10,7 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
 - [x] 0.1 Inventory → `docs/AUDIT.md` — 2026-11-05: components, ~80 routes, 3 UIs mapped.
 - [x] 0.2 Risk list → `docs/AUDIT.md` — 2026-11-05: R-01..R-10, Critical=unauth `/public/*`, no TLS, no agent auth.
 - [ ] 0.3 Restructure repo (`backend/`→`server/`; add `tools/ tests/ docs/`) and update paths.
-- [ ] 0.4 Tooling: ruff, pytest, `.gitignore`, `.env.example`, pinned deps, README dev-setup.
+- [x] 0.4 Tooling — 2026-11-05: `pyproject.toml` (ruff+pytest), pinned `server/requirements.txt`, `requirements-dev.txt`, `.env.example`, `.gitignore` updated, README dev-setup. **Lint baseline: 113 ruff errors remaining** (95 auto-fixed), ~all in `server/main.py` monolith; to be burned down as it's split in Phases 1–6.
 - [ ] 0.5 Dev mode: agent runs as plain console process (`python -m agent --dev --server ...`).
 - [ ] 0.6 Smoke tests: server starts, agent connects, activity event reaches DB, console loads.
 - [x] 0.7 Create `PROGRESS.md` + `DECISIONS.md` — 2026-11-05.

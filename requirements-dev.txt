@@ -1,0 +1,5 @@
+# Developer tooling (lint, test, audit) — Phase 0.4.
+# Install with:  python -m pip install -r requirements-dev.txt
+ruff==0.17.3
+pytest==9.1.1
+pip-audit==2.10.1

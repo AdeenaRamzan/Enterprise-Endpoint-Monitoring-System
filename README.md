@@ -133,11 +133,15 @@ Enterprise-Endpoint-Monitoring-System/
 │   ├── config.json           # Agent network & telemetry configuration
 │   └── dist/
 │       └── employee_agent.exe# Compiled standalone Windows binary
-└── backend/
-    ├── main.py               # FastAPI server & Cyber Command Web UI
-    ├── models.py             # Database ORM data models
-    ├── ws.py                 # Real-time WebSocket stream relay manager
-    └── static/               # System assets & static web files
+├── server/                   # FastAPI backend (was backend/)
+│   ├── main.py               # FastAPI server & Cyber Command Web UI
+│   ├── models.py             # Database ORM data models
+│   └── ws.py                 # Real-time WebSocket stream relay manager
+├── frontend/                 # Next.js web console (primary UI)
+├── console/                  # PyQt6 desktop console
+├── tools/                    # Build, cert, licensing & ops scripts
+├── tests/                    # Pytest suite
+└── docs/                     # Plan, audit, progress, guides
 ```
 
 ---
@@ -164,6 +168,38 @@ python agent.py
 # Option B: Run Standalone Executable
 .\agent\dist\employee_agent.exe
 ```
+
+---
+
+## 🛠️ Developer Setup
+
+```bash
+# 1. Install dev tooling (lint, test, audit)
+python -m pip install -r requirements-dev.txt
+
+# 2. Configure the server
+cp .env.example server/.env        # then edit server/.env
+
+# 3. Run the server (SQLite auto-fallback if no Postgres/Redis)
+cd server && pip install -r requirements.txt
+python -m uvicorn main:app --host 0.0.0.0 --port 8000
+
+# 4. Run the web console (separate terminal)
+cd frontend && npm install && npm run dev   # http://localhost:3000
+
+# 5. Run the agent in dev/console mode (no install, no service)
+cd agent && pip install -r requirements.txt
+python -m agent --dev --server http://localhost:8000
+```
+
+**Quality gates (run before every commit):**
+```bash
+python -m ruff check .
+python -m ruff format --check .
+python -m pytest
+```
+
+The whole system can also be launched on Windows with `run_system.bat`.
 
 ---
 

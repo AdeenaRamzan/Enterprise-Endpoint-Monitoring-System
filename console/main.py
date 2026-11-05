@@ -1,11 +1,11 @@
 import sys
-from PyQt6.QtWidgets import QApplication
 
 from api_client import ApiClient
-from login_window import LoginWindow
 from it_console import run_it_console
+from login_window import LoginWindow
 from manager_console import run_manager_console
-from session_store import save_session, load_session, clear_session
+from PyQt6.QtWidgets import QApplication
+from session_store import clear_session, load_session, save_session
 from theme import apply_theme
 
 

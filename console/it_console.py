@@ -1,14 +1,30 @@
-import sys
 import json
 import random
-from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QTabWidget,
-    QLabel, QLineEdit, QPushButton, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem,
-    QComboBox, QMessageBox, QFormLayout, QGridLayout, QScrollArea, QFrame, QDialog
-)
-from PyQt6.QtCore import QTimer, Qt, QSize
-from PyQt6.QtGui import QPixmap, QPainter, QColor, QFont
+import sys
 
+from PyQt6.QtCore import QSize, Qt, QTimer
+from PyQt6.QtGui import QColor, QFont, QPainter, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 from remote_view import RemoteViewWidget
 from theme import COLORS
 

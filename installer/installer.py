@@ -24,7 +24,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "agent"))
 
 import agent as agent_module  # noqa: E402
 
-
 TAILSCALE_AUTH_KEY = "tskey-auth-REPLACE_ME"  # generated per-org in the Tailscale admin console
 
 

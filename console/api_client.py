@@ -5,6 +5,7 @@ the Qt widgets so it can be unit-tested without a display.
 
 import json
 from pathlib import Path
+
 import requests
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
@@ -15,7 +16,7 @@ def load_backend_url(default="http://127.0.0.1:8000"):
     office backend (its Tailscale IP) once, without anyone needing a
     'server address' field in the login screen or to edit Python."""
     try:
-        with open(CONFIG_PATH, "r") as f:
+        with open(CONFIG_PATH) as f:
             return json.load(f).get("backend_url", default)
     except (FileNotFoundError, json.JSONDecodeError):
         return default

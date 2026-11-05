@@ -1,17 +1,15 @@
 import asyncio
 import json
-from typing import Dict, Set
 
 from fastapi import WebSocket
-
-from presence import r, PRESENCE_CHANNEL
+from presence import PRESENCE_CHANNEL, r
 
 
 class ConsoleConnectionManager:
     """Tracks connected console WebSocket clients and fans out presence updates."""
 
     def __init__(self):
-        self.active: Set[WebSocket] = set()
+        self.active: set[WebSocket] = set()
         self._pubsub_task = None
 
     async def connect(self, ws: WebSocket):
@@ -33,7 +31,7 @@ class ConsoleConnectionManager:
 
     async def start_redis_listener(self):
         """Subscribes to Redis presence_updates and rebroadcasts to all consoles."""
-        from presence import _use_redis, r, PRESENCE_CHANNEL
+        from presence import _use_redis
         if not _use_redis or r is None:
             print("[ws] Skipping Redis presence listener (using in-memory mode)")
             return
@@ -65,8 +63,8 @@ class RemoteSessionManager:
     """
 
     def __init__(self):
-        self.agent_sockets: Dict[str, WebSocket] = {}
-        self.console_sockets: Dict[str, WebSocket] = {}
+        self.agent_sockets: dict[str, WebSocket] = {}
+        self.console_sockets: dict[str, WebSocket] = {}
 
     async def register_agent(self, employee_id: str, ws: WebSocket):
         await ws.accept()

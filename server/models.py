@@ -4,15 +4,27 @@ instance in dev -- see README for connection setup).
 """
 
 import enum
-from datetime import datetime, date
-
-from sqlalchemy import (
-    create_engine, Column, Integer, String, DateTime, Boolean, ForeignKey,
-    Enum as SAEnum, Text, JSON, Float, Date, UniqueConstraint,
-)
-from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from datetime import datetime
 
 from config import settings
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+)
+from sqlalchemy import (
+    Enum as SAEnum,
+)
+from sqlalchemy.orm import declarative_base, sessionmaker
 
 db_url = settings.database_url
 if "postgresql" in db_url:

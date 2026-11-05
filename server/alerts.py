@@ -1,13 +1,13 @@
 import asyncio
 import smtplib
 import time
-from datetime import datetime, time as dtime
+from datetime import datetime
+from datetime import time as dtime
 from email.mime.text import MIMEText
 
 import httpx
-
 from config import settings
-from models import SessionLocal, AlertRule, AlertEvent, Employee
+from models import AlertEvent, AlertRule, Employee, SessionLocal
 from presence import get_presence
 
 CHECK_INTERVAL_SECONDS = 30

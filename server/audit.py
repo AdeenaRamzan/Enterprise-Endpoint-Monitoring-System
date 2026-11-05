@@ -1,5 +1,5 @@
-from sqlalchemy.orm import Session
 from models import AuditLog, User
+from sqlalchemy.orm import Session
 
 
 def log_audit(db: Session, actor: User, action: str, target_employee_id: str = None, detail: dict = None):

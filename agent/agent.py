@@ -8,25 +8,22 @@ All server endpoints and configurations are hardcoded constants.
 
 import asyncio
 import ctypes
-import json
 import socket
 import sys
 import threading
 import time
+import tkinter as tk
 import traceback
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-import tkinter as tk
-from tkinter import messagebox
 
-import requests
 import mss
 import mss.tools
-
+import requests
+from activity_monitor import ScreenshotBoost, start_activity_monitor_threads
 from heartbeat_client import start_heartbeat_thread
-from remote_control import run_remote_session, BlankScreenController
-from activity_monitor import start_activity_monitor_threads, ScreenshotBoost
+from remote_control import BlankScreenController, run_remote_session
 
 # ==============================================================
 # SERVER ENDPOINTS & CONSTANTS (Hardcoded)
@@ -116,7 +113,7 @@ def show_consent_dialog() -> bool:
         root.protocol("WM_DELETE_WINDOW", on_decline)
         root.mainloop()
         return accepted["value"]
-    except Exception as e:
+    except Exception:
         # Fallback to native Win32 dialog if Tkinter encounters display issues
         if sys.platform == "win32":
             res = ctypes.windll.user32.MessageBoxW(

@@ -3,32 +3,62 @@ import json
 import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, WebSocket, WebSocketDisconnect, Request
-from fastapi.security import OAuth2PasswordRequestForm
-from fastapi.responses import FileResponse, HTMLResponse, Response
-from sqlalchemy.orm import Session
-
-from config import settings
-from models import (
-    init_db, get_db, User, Role, Employee, ConsentLog, Screenshot, ActivityEvent,
-    AlertRule, AlertEvent, AuditLog, RemoteSession,
-    IdleTimePeriod, AppCategory, AppUsageLog, DailyReport,
-)
-from auth import (
-    hash_password, verify_password, create_access_token, get_current_user, decode_token,
-    require_admin, require_it, require_read, require_gallery, visible_employee_ids,
-)
-from audit import log_audit
-from presence import update_presence, get_presence, get_all_presence
-from ws import console_manager, remote_manager
-from alerts import alert_engine_loop
 from ai_summary import (
-    generate_daily_report, aggregate_daily_stats, daily_report_scheduler_loop,
+    aggregate_daily_stats,
     ask_employee_activity_llm,
+    daily_report_scheduler_loop,
+    generate_daily_report,
 )
+from alerts import alert_engine_loop
+from audit import log_audit
+from auth import (
+    create_access_token,
+    decode_token,
+    hash_password,
+    require_admin,
+    require_gallery,
+    require_it,
+    require_read,
+    verify_password,
+    visible_employee_ids,
+)
+from config import settings
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.security import OAuth2PasswordRequestForm
+from models import (
+    ActivityEvent,
+    AlertEvent,
+    AlertRule,
+    AppCategory,
+    AppUsageLog,
+    AuditLog,
+    ConsentLog,
+    DailyReport,
+    Employee,
+    IdleTimePeriod,
+    RemoteSession,
+    Role,
+    Screenshot,
+    User,
+    get_db,
+    init_db,
+)
+from presence import get_all_presence, get_presence, update_presence
 from schemas import ChatQueryRequest, ChatQueryResponse
+from sqlalchemy.orm import Session
+from ws import console_manager, remote_manager
 
 STORAGE_ROOT = Path(settings.storage_root)
 
@@ -242,7 +272,7 @@ def log_activity(employee_id: str = Form(...), event_type: str = Form(...),
 
 
 @app.get("/activity/{employee_id}")
-def list_activity(employee_id: str, event_type: Optional[str] = None, severity: Optional[str] = None,
+def list_activity(employee_id: str, event_type: str | None = None, severity: str | None = None,
                    limit: int = 200, user: User = Depends(require_it), db: Session = Depends(get_db)):
     """
     IT/SuperAdmin only -- see the class docstring on ActivityEvent for
@@ -267,7 +297,7 @@ def list_activity(employee_id: str, event_type: Optional[str] = None, severity: 
 
 # ---------- Overview dashboard ----------
 
-def _ip_location_status(ip: Optional[str]) -> str:
+def _ip_location_status(ip: str | None) -> str:
     """Rough heuristic from the address shape alone -- Tailscale's CGNAT
     range (100.64.0.0/10) reads as VPN, RFC1918 private ranges read as
     OFFICE (on the local LAN), anything else as WAN. This is a label for
@@ -641,7 +671,7 @@ def rename_employee(employee_id: str, display_name: str = Form(...),
 
 @app.get("/audit")
 def query_audit_log(user: User = Depends(require_admin), db: Session = Depends(get_db),
-                     employee_id: Optional[str] = None, limit: int = 200):
+                     employee_id: str | None = None, limit: int = 200):
     q = db.query(AuditLog).order_by(AuditLog.id.desc())
     if employee_id:
         q = q.filter(AuditLog.target_employee_id == employee_id)
@@ -794,7 +824,7 @@ async def public_remote_console_ws(ws: WebSocket, employee_id: str):
 
 
 @app.get("/public/activity/{employee_id}")
-def list_public_activity(employee_id: str, event_type: Optional[str] = None, severity: Optional[str] = None,
+def list_public_activity(employee_id: str, event_type: str | None = None, severity: str | None = None,
                           limit: int = 200, db: Session = Depends(get_db)):
     query = db.query(ActivityEvent)
     if employee_id != "all":
@@ -896,8 +926,8 @@ def _categorize_window_title(db: Session, window_title: str) -> str:
 @app.get("/productivity/idle/{employee_id}")
 def list_idle_periods(
     employee_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     limit: int = 200,
     user: User = Depends(require_read),
     db: Session = Depends(get_db),
@@ -925,9 +955,9 @@ def list_idle_periods(
 @app.get("/productivity/app-usage/{employee_id}")
 def list_app_usage(
     employee_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
-    category: Optional[str] = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    category: str | None = None,
     limit: int = 200,
     user: User = Depends(require_read),
     db: Session = Depends(get_db),
@@ -956,7 +986,7 @@ def list_app_usage(
 @app.get("/productivity/stats/{employee_id}")
 def get_productivity_stats(
     employee_id: str,
-    report_date: Optional[str] = None,
+    report_date: str | None = None,
     user: User = Depends(require_read),
     db: Session = Depends(get_db),
 ):
@@ -976,8 +1006,8 @@ def get_productivity_stats(
 @app.get("/productivity/report/{employee_id}")
 def get_daily_reports(
     employee_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     user: User = Depends(require_read),
     db: Session = Depends(get_db),
 ):
@@ -1006,7 +1036,7 @@ def get_daily_reports(
 @app.post("/productivity/report/generate/{employee_id}")
 def trigger_report_generation(
     employee_id: str,
-    report_date: Optional[str] = None,
+    report_date: str | None = None,
     force: bool = False,
     user: User = Depends(require_it),
     db: Session = Depends(get_db),
@@ -1073,8 +1103,8 @@ def delete_app_category(
 @app.get("/public/productivity/idle/{employee_id}")
 def public_list_idle_periods(
     employee_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     limit: int = 200,
     db: Session = Depends(get_db),
 ):
@@ -1096,9 +1126,9 @@ def public_list_idle_periods(
 @app.get("/public/productivity/app-usage/{employee_id}")
 def public_list_app_usage(
     employee_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
-    category: Optional[str] = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    category: str | None = None,
     limit: int = 200,
     db: Session = Depends(get_db),
 ):
@@ -1121,7 +1151,7 @@ def public_list_app_usage(
 @app.get("/public/productivity/stats/{employee_id}")
 def public_get_productivity_stats(
     employee_id: str,
-    report_date: Optional[str] = None,
+    report_date: str | None = None,
     db: Session = Depends(get_db),
 ):
     target_date = date.fromisoformat(report_date) if report_date else date.today()
@@ -1133,8 +1163,8 @@ def public_get_productivity_stats(
 @app.get("/public/productivity/report/{employee_id}")
 def public_get_daily_reports(
     employee_id: str,
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     db: Session = Depends(get_db),
 ):
     query = db.query(DailyReport).filter(DailyReport.employee_id == employee_id)
@@ -1157,7 +1187,7 @@ def public_get_daily_reports(
 @app.post("/public/productivity/report/generate/{employee_id}")
 def public_trigger_report_generation(
     employee_id: str,
-    report_date: Optional[str] = None,
+    report_date: str | None = None,
     force: bool = False,
     db: Session = Depends(get_db),
 ):
@@ -2937,7 +2967,7 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
 
 
 @app.get("/api/endpoints")
-def get_api_endpoints(limit: Optional[int] = None, search: Optional[str] = None, status: Optional[str] = None, page: int = 1, db: Session = Depends(get_db)):
+def get_api_endpoints(limit: int | None = None, search: str | None = None, status: str | None = None, page: int = 1, db: Session = Depends(get_db)):
     employees = db.query(Employee).all()
     presence_data = get_all_presence()
 
@@ -3048,7 +3078,7 @@ def get_video_wall_sessions(db: Session = Depends(get_db)):
 
 
 @app.get("/api/evidence")
-def get_evidence(employeeId: Optional[str] = None, page: int = 1, limit: int = 30, db: Session = Depends(get_db)):
+def get_evidence(employeeId: str | None = None, page: int = 1, limit: int = 30, db: Session = Depends(get_db)):
     q = db.query(Screenshot)
     if employeeId and employeeId != "All":
         q = q.filter(Screenshot.employee_id == employeeId)
@@ -3070,7 +3100,7 @@ def get_evidence(employeeId: Optional[str] = None, page: int = 1, limit: int = 3
 
 
 @app.get("/api/activity")
-def get_activity(severity: Optional[str] = None, type_: Optional[str] = None, employeeId: Optional[str] = None, db: Session = Depends(get_db)):
+def get_activity(severity: str | None = None, type_: str | None = None, employeeId: str | None = None, db: Session = Depends(get_db)):
     q = db.query(ActivityEvent)
     if severity:
         q = q.filter(ActivityEvent.severity.ilike(severity))

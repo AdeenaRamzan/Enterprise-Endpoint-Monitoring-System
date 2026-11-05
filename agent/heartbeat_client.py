@@ -17,15 +17,13 @@ import asyncio
 import json
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import websockets
-
 from idle_tracking import (
-    get_idle_seconds_safe,
-    get_status,
-    get_active_window_title_safe,
     IDLE_STATE_THRESHOLD_SECONDS_DEFAULT,
+    get_active_window_title_safe,
+    get_idle_seconds_safe,
 )
 
 
@@ -35,7 +33,7 @@ def _ws_url_from_http(backend_url: str) -> str:
 
 def _utc_now_iso() -> str:
     """ISO 8601 UTC timestamp string."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 async def _heartbeat_loop(

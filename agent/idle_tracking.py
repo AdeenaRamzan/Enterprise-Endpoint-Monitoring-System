@@ -13,7 +13,6 @@ error (e.g. a window handle becoming invalid between calls).
 """
 
 import sys
-import time
 
 IDLE_THRESHOLD_SECONDS_DEFAULT = 60
 IDLE_STATE_THRESHOLD_SECONDS_DEFAULT = 300  # 5 minutes for persistent idle tracking

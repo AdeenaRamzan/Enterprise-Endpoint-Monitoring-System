@@ -1,0 +1,34 @@
+# Tooling config for Cyber Monitor (ruff + pytest).
+# The project ships deps via pinned requirements.txt files (server/ and agent/);
+# this file is only for lint/format/test configuration.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# The backend monolith (server/main.py) and generated/vendored trees are excluded
+# from hard failures for now; see docs/PROGRESS.md for the lint-baseline note.
+extend-exclude = [
+    "frontend",
+    "**/__pycache__",
+    "**/dist",
+    "**/build",
+    "**/*.spec",
+]
+
+[tool.ruff.lint]
+# Start conservative: real errors (E/F), bugbear (B), unused imports (F401),
+# isort (I). Expand as the monolith is split up.
+select = ["E", "F", "B", "I", "UP"]
+ignore = [
+    "E501",  # line length handled by formatter, not enforced hard yet
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+addopts = "-ra -q"
+pythonpath = ["server", "agent", "."]
+filterwarnings = ["ignore::DeprecationWarning"]

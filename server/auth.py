@@ -1,14 +1,12 @@
 from datetime import datetime, timedelta
-from typing import Optional, List
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
-from jose import jwt, JWTError
 import bcrypt
-from sqlalchemy.orm import Session
-
 from config import settings
-from models import get_db, User, Role
+from fastapi import Depends, HTTPException
+from fastapi.security import OAuth2PasswordBearer
+from jose import JWTError, jwt
+from models import Role, User, get_db
+from sqlalchemy.orm import Session
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
@@ -66,7 +64,7 @@ require_read = require_roles(Role.SUPERADMIN, Role.ITSTAFF, Role.MANAGER, Role.V
 require_gallery = require_roles(Role.SUPERADMIN, Role.ITSTAFF, Role.MANAGER)
 
 
-def visible_employee_ids(user: User, db: Session) -> Optional[List[str]]:
+def visible_employee_ids(user: User, db: Session) -> list[str] | None:
     """
     None means "all employees" (IT/SuperAdmin/Viewer-with-no-restriction).
     A list means the caller is restricted to exactly those employee_ids
