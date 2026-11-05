@@ -80,7 +80,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
-from ws import console_manager, remote_manager
+from ws import agent_manager, console_manager, remote_manager
 
 STORAGE_ROOT = Path(settings.storage_root)
 
@@ -591,15 +591,16 @@ def list_agents(user: User = Depends(require_it), db: Session = Depends(get_db))
 
 
 @app.post("/api/agents/{agent_id}/revoke")
-def revoke_agent(agent_id: str, request: Request,
-                 user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Revoke an agent: new token requests and WS connects are refused from now
-    on. (Immediately dropping an already-open socket is a Phase 2 follow-up.)"""
+async def revoke_agent(agent_id: str, request: Request,
+                       user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Revoke an agent: new token requests and WS connects are refused,
+    and any currently open WebSocket connections for this agent are dropped immediately."""
     agent = db.query(Agent).filter(Agent.agent_id == agent_id).first()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
     agent.revoked = True
     db.commit()
+    await agent_manager.drop_agent(agent_id)
     log_audit(db, user, "revoke_agent", detail={"agent_id": agent_id}, request=request)
     return {"status": "revoked"}
 
@@ -901,6 +902,7 @@ async def agent_heartbeat_ws(ws: WebSocket):
         _adb.close()
 
     await ws.accept()
+    agent_manager.register(agent_id, ws)
     try:
         while True:
             data = await ws.receive_json()
@@ -994,6 +996,8 @@ async def agent_heartbeat_ws(ws: WebSocket):
 
     except WebSocketDisconnect:
         pass
+    finally:
+        agent_manager.unregister(agent_id, ws)
 
 
 @app.websocket("/ws/console_status")

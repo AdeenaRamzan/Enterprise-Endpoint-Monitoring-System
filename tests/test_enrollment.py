@@ -100,3 +100,24 @@ def test_heartbeat_ws_accepts_valid_agent_token(client, admin_token):
     # Should connect without raising; send a heartbeat (no response expected).
     with client.websocket_connect(f"/ws/agent_heartbeat?token={jwt}") as ws:
         ws.send_json({"msg_type": "heartbeat", "employee_id": "epsilon", "status": "active"})
+
+
+def test_revoke_immediately_drops_open_socket(client, admin_token):
+    tok = _new_token(client, admin_token)
+    enr = _enroll(client, tok, "zeta").json()
+    agent_id = enr["agent_id"]
+    jwt = client.post(
+        "/api/agents/token",
+        json={"agent_id": agent_id, "agent_secret": enr["agent_secret"]},
+    ).json()["access_token"]
+
+    with client.websocket_connect(f"/ws/agent_heartbeat?token={jwt}") as ws:
+        # Revoke the agent via REST API while socket is open
+        rev_resp = client.post(f"/api/agents/{agent_id}/revoke", headers=_auth(admin_token))
+        assert rev_resp.status_code == 200
+
+        # Attempting to receive/send on the socket should raise WebSocketDisconnect (code 1008)
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            ws.receive_json()
+        assert exc_info.value.code == 1008
+

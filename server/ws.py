@@ -96,3 +96,35 @@ class RemoteSessionManager:
 
 
 remote_manager = RemoteSessionManager()
+
+
+class AgentConnectionManager:
+    """Tracks active agent WebSocket connections by agent_id so that revoking
+    an agent can immediately drop all its open sockets (Phase 1.3 / Phase 2)."""
+
+    def __init__(self):
+        self.connections: dict[str, set[WebSocket]] = {}
+
+    def register(self, agent_id: str, ws: WebSocket):
+        if agent_id not in self.connections:
+            self.connections[agent_id] = set()
+        self.connections[agent_id].add(ws)
+
+    def unregister(self, agent_id: str, ws: WebSocket):
+        if agent_id in self.connections:
+            self.connections[agent_id].discard(ws)
+            if not self.connections[agent_id]:
+                self.connections.pop(agent_id, None)
+
+    async def drop_agent(self, agent_id: str, code: int = 1008):
+        """Immediately disconnect all open WebSockets for this agent_id."""
+        sockets = list(self.connections.get(agent_id, set()))
+        for ws in sockets:
+            try:
+                await ws.close(code=code)
+            except Exception:
+                pass
+            self.unregister(agent_id, ws)
+
+
+agent_manager = AgentConnectionManager()

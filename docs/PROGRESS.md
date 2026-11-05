@@ -32,7 +32,7 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] Agent side: `secret_store.py` (DPAPI machine-scope on Windows, dev fallback), `enrollment.py` (enroll + cached/auto-refreshed JWT), heartbeat client sends `?token=` + ssl context; `agent.py` gains `--token`/`CM_ENROLL_TOKEN`.
       - [x] Audit: `AuditLog.ip` column + `log_audit(request=...)`; enroll-token create/revoke and agent revoke are audited.
       - [x] Tests: `test_enrollment.py` (8, incl. WS auth accept/reject, single-use exhaustion, revoke), `test_agent_enrollment.py` (5, DPAPI round-trip + JWT cache).
-      - [ ] Revoking an agent does not yet **immediately** drop an already-open socket (new tokens/connects are refused) — Phase 2 follow-up.
+      - [x] Revoking an agent immediately drops all open WebSockets (2026-11-06: AgentConnectionManager in `server/ws.py`; tested in `test_enrollment.py`).
       - [ ] Thread agent JWT onto the other agent→server calls if/when those endpoints get agent-auth (currently only the heartbeat WS requires it).
       - [ ] "Migration path: already-connected agents must re-enroll" — documented here; surfaced to owner in FINAL_REPORT.
 - [x] 1.4 Admin auth & roles — **COMPLETE (2026-11-06):**
