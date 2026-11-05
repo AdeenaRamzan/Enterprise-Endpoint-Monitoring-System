@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 
 import bcrypt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
 from config import settings
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
@@ -10,13 +12,78 @@ from sqlalchemy.orm import Session
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
+# Phase 1.4: argon2id is the password hashing standard. Existing bcrypt hashes
+# still verify (fallback below) so no one is locked out; they transparently
+# upgrade to argon2 on next successful login (see needs_rehash / login flow).
+_ph = PasswordHasher()
+
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8")[:72], bcrypt.gensalt()).decode("utf-8")
+    return _ph.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8")[:72], password_hash.encode("utf-8"))
+    # argon2 hashes start with "$argon2"; anything else is a legacy bcrypt hash.
+    if password_hash.startswith("$argon2"):
+        try:
+            return _ph.verify(password_hash, password)
+        except VerifyMismatchError:
+            return False
+        except Exception:
+            return False
+    # Legacy bcrypt verification (truncate to bcrypt's 72-byte limit).
+    try:
+        return bcrypt.checkpw(password.encode("utf-8")[:72], password_hash.encode("utf-8"))
+    except (ValueError, TypeError):
+        return False
+
+
+def needs_rehash(password_hash: str) -> bool:
+    """True if the stored hash should be upgraded to current argon2 params
+    (also true for any legacy bcrypt hash)."""
+    if not password_hash.startswith("$argon2"):
+        return True
+    try:
+        return _ph.check_needs_rehash(password_hash)
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Login lockout (Phase 1.6): after `login_max_failures` failed attempts for a
+# username, lock that username for `login_lockout_minutes`. In-memory is fine
+# for the single-process v1 (it fails safe: a restart clears locks, it never
+# unlocks early). Keyed by username so an attacker can't lock a victim out by
+# guessing — a successful login clears the counter.
+# ---------------------------------------------------------------------------
+_login_failures: dict[str, list[datetime]] = {}
+_login_locked_until: dict[str, datetime] = {}
+
+
+def login_is_locked(username: str) -> tuple[bool, int]:
+    """Return (locked, seconds_remaining)."""
+    until = _login_locked_until.get(username)
+    if until and datetime.utcnow() < until:
+        return True, int((until - datetime.utcnow()).total_seconds())
+    if until:
+        _login_locked_until.pop(username, None)
+    return False, 0
+
+
+def record_login_failure(username: str) -> None:
+    window = timedelta(minutes=settings.login_lockout_minutes)
+    now = datetime.utcnow()
+    recent = [t for t in _login_failures.get(username, []) if now - t < window]
+    recent.append(now)
+    _login_failures[username] = recent
+    if len(recent) >= settings.login_max_failures:
+        _login_locked_until[username] = now + window
+        _login_failures[username] = []
+
+
+def clear_login_failures(username: str) -> None:
+    _login_failures.pop(username, None)
+    _login_locked_until.pop(username, None)
 
 
 def create_access_token(user: User) -> str:
@@ -32,7 +99,7 @@ def decode_token(token: str) -> dict:
     try:
         return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise HTTPException(status_code=401, detail="Invalid or expired token") from None
 
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
@@ -62,6 +129,20 @@ require_admin = require_roles(Role.SUPERADMIN)
 require_it = require_roles(Role.SUPERADMIN, Role.ITSTAFF)
 require_read = require_roles(Role.SUPERADMIN, Role.ITSTAFF, Role.MANAGER, Role.VIEWER)
 require_gallery = require_roles(Role.SUPERADMIN, Role.ITSTAFF, Role.MANAGER)
+
+# ---------------------------------------------------------------------------
+# Plan role model (Owner / Admin / Viewer) mapped onto the existing roles.
+# See docs/DECISIONS.md D-004. These aliases are the names the plan uses;
+# they intentionally point at the same enforcement as the originals so no
+# behavior changes and nothing is deleted.
+#   Owner  = SuperAdmin : everything (users, license, settings)
+#   Admin  = ITStaff    : monitoring, remote control, blanking, rules, reports
+#   Viewer = Viewer     : dashboards & logs only, no remote control
+#   (Manager stays: a team-scoped viewer, see visible_employee_ids)
+# ---------------------------------------------------------------------------
+require_owner = require_admin                     # Owner-only (users/license/settings)
+require_remote_control = require_it               # Admin+Owner (remote control, blanking)
+require_manage_rules = require_it                 # Admin+Owner (alert rules, policies)
 
 
 def visible_employee_ids(user: User, db: Session) -> list[str] | None:

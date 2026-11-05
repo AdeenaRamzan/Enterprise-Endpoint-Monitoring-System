@@ -6,6 +6,7 @@ sqlalchemy==2.0.51
 psycopg2-binary==2.9.9        # production (PostgreSQL); dev falls back to SQLite
 redis==8.0.1
 python-jose[cryptography]==3.5.0
+argon2-cffi==25.1.0           # password hashing (Phase 1.4); bcrypt kept for legacy verify
 bcrypt==5.0.0
 python-multipart==0.0.32
 httpx==0.28.1

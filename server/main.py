@@ -13,9 +13,13 @@ from ai_summary import (
 from alerts import alert_engine_loop
 from audit import log_audit
 from auth import (
+    clear_login_failures,
     create_access_token,
     decode_token,
     hash_password,
+    login_is_locked,
+    needs_rehash,
+    record_login_failure,
     require_admin,
     require_gallery,
     require_it,
@@ -35,7 +39,8 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from models import (
     ActivityEvent,
@@ -63,6 +68,104 @@ from ws import console_manager, remote_manager
 STORAGE_ROOT = Path(settings.storage_root)
 
 app = FastAPI(title="Monitoring Backend - Full")
+
+
+# ---------------------------------------------------------------------------
+# Security middleware (Phase 1.4 / 1.6)
+# ---------------------------------------------------------------------------
+class PublicApiGateMiddleware:
+    """Blocks the legacy unauthenticated /public/* and /ws/public/* surface
+    unless ALLOW_PUBLIC_API is explicitly enabled (default off). Fixes R-01:
+    these routes have no auth and include remote control, screen blanking and
+    user creation. Covers both HTTP and WebSocket scopes."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and not settings.allow_public_api:
+            path = scope.get("path", "")
+            if path.startswith("/public/") or path.startswith("/ws/public/"):
+                if scope["type"] == "http":
+                    resp = JSONResponse(
+                        status_code=404,
+                        content={"detail": "Not found."},
+                    )
+                    await resp(scope, receive, send)
+                else:
+                    await send({"type": "websocket.close", "code": 1008})
+                return
+        await self.app(scope, receive, send)
+
+
+class SecurityHeadersMiddleware:
+    """Adds standard security headers to every HTTP response (Phase 1.6)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = message.setdefault("headers", [])
+                extra = {
+                    b"x-content-type-options": b"nosniff",
+                    b"x-frame-options": b"DENY",
+                    b"referrer-policy": b"no-referrer",
+                    b"cross-origin-opener-policy": b"same-origin",
+                    b"permissions-policy": b"geolocation=(), microphone=(), camera=()",
+                }
+                if settings.enable_hsts:
+                    extra[b"strict-transport-security"] = b"max-age=31536000; includeSubDomains"
+                existing = {k.lower() for k, _ in headers}
+                for k, v in extra.items():
+                    if k not in existing:
+                        headers.append((k, v))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+class MaxBodySizeMiddleware:
+    """Rejects HTTP requests whose Content-Length exceeds the configured cap
+    (Phase 1.6). Streaming bodies without a length are left to route limits."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            for name, value in scope.get("headers", []):
+                if name == b"content-length":
+                    try:
+                        if int(value) > self.max_bytes:
+                            resp = JSONResponse(
+                                status_code=413,
+                                content={"detail": "Request body too large."},
+                            )
+                            await resp(scope, receive, send)
+                            return
+                    except ValueError:
+                        pass
+        await self.app(scope, receive, send)
+
+
+# Order matters: outermost added last. Gate first, then headers/size, then CORS.
+app.add_middleware(MaxBodySizeMiddleware, max_bytes=settings.max_request_bytes)
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(PublicApiGateMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.on_event("startup")
@@ -96,9 +199,24 @@ async def startup():
 
 @app.post("/auth/login")
 def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == form.username, User.active == True).first()  # noqa: E712
+    username = form.username
+    locked, remaining = login_is_locked(username)
+    if locked:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Account locked after too many failed attempts. Try again in {remaining}s.",
+        )
+    user = db.query(User).filter(User.username == username, User.active == True).first()  # noqa: E712
     if not user or not verify_password(form.password, user.password_hash):
+        record_login_failure(username)
         raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    clear_login_failures(username)
+    # Transparently upgrade legacy bcrypt / weaker argon2 hashes on success.
+    if needs_rehash(user.password_hash):
+        user.password_hash = hash_password(form.password)
+        db.commit()
+
     token = create_access_token(user)
     return {"access_token": token, "token_type": "bearer", "role": user.role.value, "display_name": user.display_name}
 

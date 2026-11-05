@@ -18,13 +18,20 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
 **Acceptance:** AUDIT.md exists ✅; tests pass ✅ (5/5); lint baselined ✅ (113, documented); app behaves as before ✅ (imports, 87 routes, console loads). **Phase 0 COMPLETE — 2026-11-05.**
 
 ## Phase 1 — Security foundation
-- [ ] 1.1 Config via pydantic-settings; remove hardcoded IP/port/secret.
+- [x] 1.1 Config — 2026-11-05: env-aware `config.py`, prod fail-fast on default/short JWT secret, `allow_public_api`/CORS/body-size/HSTS/lockout settings; dev-only admin seed (fixes R-11). Tests in `test_config.py`.
 - [ ] 1.2 TLS: `tools/gen_certs.py`, HTTPS/WSS, agent pins CA fingerprint.
 - [ ] 1.3 Enrollment: tokens, `/api/agents/enroll`, DPAPI secret, 15-min JWT, revoke.
-- [ ] 1.4 Admin auth & roles (Owner/Admin/Viewer), argon2, sessions, CSRF, TOTP; enforce on every route + WS. **Remove/gate the 33 `/public/*` routes (R-01).**
-- [ ] 1.5 Admin audit log (`admin_actions`) + console page.
-- [ ] 1.6 Hardening: slowapi rate limits, lockout, CORS, security headers, size limits, Pydantic validation, output escaping, pip-audit.
-- [ ] 1.7 First-run wizard (create Owner, gen certs, org name); no default creds.
+- [~] 1.4 Admin auth & roles — **PARTIAL (2026-11-05):**
+      - [x] argon2id hashing + legacy bcrypt verify fallback + transparent rehash on login.
+      - [x] Role model (Owner/Admin/Viewer) mapped onto existing enum (D-004); aliases added.
+      - [x] **Gated the 33 `/public/*` + `/ws/public/*` routes behind `ALLOW_PUBLIC_API` (off by default) — fixes R-01 (D-005).**
+      - [ ] Require auth on the `/api/*` surface (needs frontend login — with 1.7).
+      - [ ] Server-side cookie sessions + CSRF + TOTP (deferred, D-006).
+- [ ] 1.5 Admin audit log (`admin_actions`) + console page. _(Note: an `AuditLog` model + `/audit` route already exist; this task extends coverage + adds the console page.)_
+- [~] 1.6 Hardening — **PARTIAL (2026-11-05):**
+      - [x] Login lockout (5 fails / 15 min, configurable), security headers (nosniff, X-Frame-Options DENY, referrer-policy, COOP, permissions-policy, optional HSTS), CORS from config, max request body size (413).
+      - [ ] slowapi rate limits (global), output escaping audit in consoles, `pip-audit` in CI (Phase 7.2), Pydantic validation sweep of `dict`-typed `/api` bodies.
+- [ ] 1.7 First-run wizard (create Owner, gen certs, org name); no default creds. _(Includes the Next.js console login that unblocks `/api/*` auth enforcement.)_
 
 ## Phase 2 — Agent architecture
 - [ ] 2.1 Split agent: `cm-service` (SYSTEM) + `cm-helper` (session); dev mode runs both.
