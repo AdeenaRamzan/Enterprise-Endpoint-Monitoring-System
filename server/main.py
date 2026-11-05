@@ -12,7 +12,7 @@ from ai_summary import (
     generate_daily_report,
 )
 from alerts import alert_engine_loop
-from audit import log_audit
+from audit import log_audit, log_event
 from auth import (
     clear_login_failures,
     create_access_token,
@@ -204,10 +204,13 @@ async def startup():
 # ---------- Auth ----------
 
 @app.post("/auth/login")
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form: OAuth2PasswordRequestForm = Depends(),
+          db: Session = Depends(get_db)):
     username = form.username
     locked, remaining = login_is_locked(username)
     if locked:
+        log_event(db, actor_username=username, actor_role="anonymous",
+                  action="login_locked", request=request)
         raise HTTPException(
             status_code=429,
             detail=f"Account locked after too many failed attempts. Try again in {remaining}s.",
@@ -215,9 +218,12 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
     user = db.query(User).filter(User.username == username, User.active == True).first()  # noqa: E712
     if not user or not verify_password(form.password, user.password_hash):
         record_login_failure(username)
+        log_event(db, actor_username=username, actor_role="anonymous",
+                  action="login_failed", request=request)
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     clear_login_failures(username)
+    log_audit(db, user, "login", request=request)
     # Transparently upgrade legacy bcrypt / weaker argon2 hashes on success.
     if needs_rehash(user.password_hash):
         user.password_hash = hash_password(form.password)
@@ -854,23 +860,30 @@ def list_alert_rules(user: User = Depends(require_it), db: Session = Depends(get
 
 
 @app.post("/alerts/rules")
-def create_alert_rule(name: str = Form(...), rule_type: str = Form(...), params: str = Form(...),
-                       notify_via: str = Form(...), notify_target: str = Form(...),
+def create_alert_rule(request: Request, name: str = Form(...), rule_type: str = Form(...),
+                       params: str = Form(...), notify_via: str = Form(...),
+                       notify_target: str = Form(...),
                        user: User = Depends(require_it), db: Session = Depends(get_db)):
     import json as _json
     rule = AlertRule(name=name, rule_type=rule_type, params=_json.loads(params),
                       notify_via=notify_via, notify_target=notify_target, created_by=user.username)
     db.add(rule)
     db.commit()
+    log_audit(db, user, "create_alert_rule",
+              detail={"rule_id": rule.id, "name": name, "rule_type": rule_type}, request=request)
     return {"id": rule.id}
 
 
 @app.delete("/alerts/rules/{rule_id}")
-def delete_alert_rule(rule_id: int, user: User = Depends(require_it), db: Session = Depends(get_db)):
+def delete_alert_rule(rule_id: int, request: Request,
+                      user: User = Depends(require_it), db: Session = Depends(get_db)):
     rule = db.query(AlertRule).get(rule_id)
     if rule:
+        rule_name = rule.name
         db.delete(rule)
         db.commit()
+        log_audit(db, user, "delete_alert_rule",
+                  detail={"rule_id": rule_id, "name": rule_name}, request=request)
     return {"status": "deleted"}
 
 
@@ -940,15 +953,59 @@ def rename_employee(employee_id: str, display_name: str = Form(...),
 
 # ---------- Audit log ----------
 
+def _query_audit(db: Session, *, actor=None, action=None, employee_id=None,
+                 date_from=None, date_to=None, limit=200, offset=0):
+    """Shared filter + serialize for the admin audit trail (Phase 1.5)."""
+    q = db.query(AuditLog).order_by(AuditLog.id.desc())
+    if actor:
+        q = q.filter(AuditLog.actor_username == actor)
+    if action:
+        q = q.filter(AuditLog.action == action)
+    if employee_id:
+        q = q.filter(AuditLog.target_employee_id == employee_id)
+    if date_from:
+        try:
+            q = q.filter(AuditLog.at >= datetime.fromisoformat(date_from))
+        except ValueError:
+            pass
+    if date_to:
+        try:
+            q = q.filter(AuditLog.at <= datetime.fromisoformat(date_to))
+        except ValueError:
+            pass
+    total = q.count()
+    rows = q.offset(max(offset, 0)).limit(min(max(limit, 1), 1000)).all()
+    items = [{"id": r.id, "actor": r.actor_username, "role": r.actor_role,
+              "action": r.action, "target_employee_id": r.target_employee_id,
+              "ip": r.ip, "detail": r.detail,
+              "at": r.at.isoformat() if r.at else None} for r in rows]
+    return items, total
+
+
 @app.get("/audit")
 def query_audit_log(user: User = Depends(require_admin), db: Session = Depends(get_db),
                      employee_id: str | None = None, limit: int = 200):
-    q = db.query(AuditLog).order_by(AuditLog.id.desc())
-    if employee_id:
-        q = q.filter(AuditLog.target_employee_id == employee_id)
-    rows = q.limit(limit).all()
-    return [{"actor": r.actor_username, "role": r.actor_role, "action": r.action,
-             "target_employee_id": r.target_employee_id, "detail": r.detail, "at": r.at.isoformat()} for r in rows]
+    items, _ = _query_audit(db, employee_id=employee_id, limit=limit)
+    # Backward-compatible shape (no top-level wrapper).
+    return items
+
+
+@app.get("/api/audit")
+def api_audit(user: User = Depends(require_admin), db: Session = Depends(get_db),
+              actor: str | None = None, action: str | None = None,
+              employee_id: str | None = None, date_from: str | None = None,
+              date_to: str | None = None, limit: int = 100, offset: int = 0):
+    """Filterable admin audit trail for the console (Owner-only)."""
+    items, total = _query_audit(db, actor=actor, action=action, employee_id=employee_id,
+                                date_from=date_from, date_to=date_to, limit=limit, offset=offset)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.get("/api/audit/actions")
+def api_audit_actions(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Distinct action names present in the log, for a filter dropdown."""
+    rows = db.query(AuditLog.action).distinct().order_by(AuditLog.action).all()
+    return {"actions": [r[0] for r in rows]}
 
 
 @app.get("/public/overview")

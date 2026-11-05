@@ -41,7 +41,13 @@ Source of truth for resuming work. Tick each task with date + one-line note. See
       - [x] **Gated the 33 `/public/*` + `/ws/public/*` routes behind `ALLOW_PUBLIC_API` (off by default) — fixes R-01 (D-005).**
       - [ ] Require auth on the `/api/*` surface (needs frontend login — with 1.7).
       - [ ] Server-side cookie sessions + CSRF + TOTP (deferred, D-006).
-- [ ] 1.5 Admin audit log (`admin_actions`) + console page. _(Note: an `AuditLog` model + `/audit` route already exist; this task extends coverage + adds the console page.)_
+- [~] 1.5 Admin audit log — **server done (2026-11-05); console page with 1.7:**
+      - [x] `AuditLog` is append-only (by convention; nothing updates/deletes rows) with `ip` column; `log_event` added for actor-less events.
+      - [x] **Coverage added:** login success, **login_failed**, login_locked; create/delete alert rule. Already covered: enrollment token create/revoke, agent revoke, view_screenshots, view_activity, remote start/end/blank, create_user, rename_employee, generate_report, app-category create/delete, AI chat.
+      - [x] Filterable API: `GET /api/audit` (actor/action/employee/date_from/date_to/limit/offset, paginated, Owner-only), `GET /api/audit/actions` (distinct actions), `/audit` kept backward-compatible.
+      - [x] Tests: `test_audit.py` (7) — login audited, failed-login audited, Owner-gated, filters, actions list, IP captured, pagination.
+      - [ ] **Console audit page (Next.js) deferred into 1.7**: it needs the frontend login to attach a token (the API is Owner-only and 401s without it); building + browser-verifying it belongs with the login work.
+      - [ ] Audit the `/api/*` remote/export stubs once they gain auth (also 1.7).
 - [~] 1.6 Hardening — **PARTIAL (2026-11-05):**
       - [x] Login lockout (5 fails / 15 min, configurable), security headers (nosniff, X-Frame-Options DENY, referrer-policy, COOP, permissions-policy, optional HSTS), CORS from config, max request body size (413).
       - [ ] slowapi rate limits (global), output escaping audit in consoles, `pip-audit` in CI (Phase 7.2), Pydantic validation sweep of `dict`-typed `/api` bodies.
