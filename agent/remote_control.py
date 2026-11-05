@@ -46,17 +46,27 @@ def get_screen_resolution():
 # Session on/off and blank on/off are driven entirely by messages
 # received here -- the agent never decides on its own.
 
-async def run_remote_session(employee_id: str, backend_url: str, blank_controller):
+async def run_remote_session(
+    employee_id: str,
+    backend_url: str,
+    blank_controller,
+    ssl_context=None,
+    token_provider=None,
+):
     ws_url = f"{_ws_url_from_http(backend_url)}/ws/remote/agent/{employee_id}"
     state = {"streaming": False}
 
     while True:
         try:
-            async with websockets.connect(ws_url) as ws:
+            connect_url = ws_url
+            if token_provider is not None:
+                connect_url = f"{ws_url}?token={token_provider()}"
+            async with websockets.connect(connect_url, ssl=ssl_context) as ws:
                 width, height = get_screen_resolution()
+                screen_res = (width, height)
                 await ws.send(json.dumps({"type": "resolution", "width": width, "height": height}))
 
-                async def receiver():
+                async def receiver(resolution=screen_res):
                     async for message in ws:
                         if isinstance(message, bytes):
                             continue
@@ -72,7 +82,7 @@ async def run_remote_session(employee_id: str, backend_url: str, blank_controlle
                             else:
                                 blank_controller.disable()
                         elif cmd.get("type") in ("mouse", "key"):
-                            apply_input_command(cmd, (width, height))
+                            apply_input_command(cmd, resolution)
 
                 async def sender():
                     try:
@@ -112,9 +122,21 @@ async def run_remote_session(employee_id: str, backend_url: str, blank_controlle
             await asyncio.sleep(5)
 
 
-def start_remote_session_thread(employee_id: str, backend_url: str, blank_controller):
+def start_remote_session_thread(
+    employee_id: str,
+    backend_url: str,
+    blank_controller,
+    ssl_context=None,
+    token_provider=None,
+):
     def _run():
-        asyncio.run(run_remote_session(employee_id, backend_url, blank_controller))
+        asyncio.run(run_remote_session(
+            employee_id,
+            backend_url,
+            blank_controller,
+            ssl_context=ssl_context,
+            token_provider=token_provider,
+        ))
 
     threading.Thread(target=_run, daemon=True).start()
 

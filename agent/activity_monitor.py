@@ -51,17 +51,19 @@ def webkit_time_to_datetime(webkit_ts: int) -> datetime:
     return datetime(1601, 1, 1) + timedelta(microseconds=webkit_ts)
 
 
-def post_event(backend_url, employee_id, event_type, summary, severity="info", detail=None, occurred_at=None):
+def post_event(backend_url, employee_id, event_type, summary, severity="info", detail=None, occurred_at=None, verify=None):
     try:
-        requests.post(
-            f"{backend_url}/activity",
-            data={
+        kwargs = {
+            "data": {
                 "employee_id": employee_id, "event_type": event_type, "severity": severity,
                 "summary": summary, "occurred_at": (occurred_at or datetime.utcnow()).isoformat(),
                 "detail": json.dumps(detail or {}),
             },
-            timeout=10,
-        )
+            "timeout": 10,
+        }
+        if verify is not None:
+            kwargs["verify"] = verify
+        requests.post(f"{backend_url}/activity", **kwargs)
     except requests.RequestException:
         pass  # best-effort; the next poll cycle will just try again with fresh data
 
@@ -141,7 +143,7 @@ def _read_new_history_rows(history_path: Path, since_webkit_ts: int):
         Path(tmp_path).unlink(missing_ok=True)
 
 
-def browser_history_loop(employee_id, backend_url, screenshot_boost: ScreenshotBoost = None, poll_seconds=10):
+def browser_history_loop(employee_id, backend_url, screenshot_boost: ScreenshotBoost = None, poll_seconds=10, verify=None):
     candidate_files = _candidate_history_files()
     last_seen = {str(p): _get_max_webkit_ts(p) for p in candidate_files}
     while True:
@@ -165,6 +167,7 @@ def browser_history_loop(employee_id, backend_url, screenshot_boost: ScreenshotB
                         summary=f"{url} ({title or 'no title'})",
                         detail={"url": url, "title": title, "browser": history_path.parent.name},
                         occurred_at=webkit_time_to_datetime(visit_time),
+                        verify=verify,
                     )
         time.sleep(poll_seconds)
 
@@ -190,7 +193,7 @@ def _removable_drives():
     return drives
 
 
-def usb_loop(employee_id, backend_url, shared_drive_state, poll_seconds=3):
+def usb_loop(employee_id, backend_url, shared_drive_state, poll_seconds=3, verify=None):
     """shared_drive_state is a dict this loop keeps updated with the
     currently-connected removable drives, so file_activity_loop can tag
     file events as 'possible USB transfer' without polling twice."""
@@ -202,12 +205,14 @@ def usb_loop(employee_id, backend_url, shared_drive_state, poll_seconds=3):
             if letter not in previous:
                 post_event(backend_url, employee_id, "USB", severity="warn",
                             summary=f"Drive {letter} Connected ({name})",
-                            detail={"drive": letter, "label": name, "action": "connected"})
+                            detail={"drive": letter, "label": name, "action": "connected"},
+                            verify=verify)
         for letter, name in previous.items():
             if letter not in current:
                 post_event(backend_url, employee_id, "USB", severity="warn",
                             summary=f"Drive {letter} Disconnected ({name})",
-                            detail={"drive": letter, "label": name, "action": "disconnected"})
+                            detail={"drive": letter, "label": name, "action": "disconnected"},
+                            verify=verify)
         previous = current
         shared_drive_state.clear()
         shared_drive_state.update(current)
@@ -234,7 +239,7 @@ def _snapshot_folder(folder: Path, max_files=500):
     return snap
 
 
-def file_activity_loop(employee_id, backend_url, watched_folders, shared_drive_state, poll_seconds=15):
+def file_activity_loop(employee_id, backend_url, watched_folders, shared_drive_state, poll_seconds=15, verify=None):
     previous = {f: _snapshot_folder(Path(f)) for f in watched_folders}
     while True:
         for folder in watched_folders:
@@ -248,16 +253,19 @@ def file_activity_loop(employee_id, backend_url, watched_folders, shared_drive_s
                         severity="warn" if on_usb else "info",
                         summary=(f"Possible transfer to USB: {path}" if on_usb else f"File created: {path}"),
                         detail={"path": path, "size": size, "action": "created", "on_removable_drive": on_usb},
+                        verify=verify,
                     )
                 elif prev[path] != (size, mtime):
                     post_event(backend_url, employee_id, "FILE",
                                 summary=f"File modified: {path}",
-                                detail={"path": path, "size": size, "action": "modified"})
+                                detail={"path": path, "size": size, "action": "modified"},
+                                verify=verify)
             for path in prev:
                 if path not in current:
                     post_event(backend_url, employee_id, "FILE",
                                 summary=f"File removed: {path}",
-                                detail={"path": path, "action": "deleted"})
+                                detail={"path": path, "action": "deleted"},
+                                verify=verify)
             previous[folder] = current
         time.sleep(poll_seconds)
 
@@ -295,7 +303,7 @@ def _foreground_process_name():
 
 
 def flagged_app_loop(employee_id, backend_url, screenshot_boost: ScreenshotBoost,
-                      boost_seconds=20, poll_seconds=2):
+                      boost_seconds=20, poll_seconds=2, verify=None):
     last_flagged = None
     while True:
         proc = _foreground_process_name() or ""
@@ -310,7 +318,8 @@ def flagged_app_loop(employee_id, backend_url, screenshot_boost: ScreenshotBoost
             if proc != last_flagged:
                 post_event(backend_url, employee_id, "APP", severity="warn",
                             summary=f"Flagged app in use: {matched_name} ({proc})",
-                            detail={"process": proc, "friendly_name": matched_name})
+                            detail={"process": proc, "friendly_name": matched_name},
+                            verify=verify)
             last_flagged = proc
         else:
             last_flagged = None
@@ -318,7 +327,7 @@ def flagged_app_loop(employee_id, backend_url, screenshot_boost: ScreenshotBoost
 
 
 def start_activity_monitor_threads(employee_id, backend_url, screenshot_boost: ScreenshotBoost,
-                                    watched_folders=None):
+                                    watched_folders=None, verify=None):
     """Called once from agent.py's main(). shared_drive_state lets the
     file-activity loop know which drives are currently removable without
     a second USB poll."""
@@ -327,11 +336,11 @@ def start_activity_monitor_threads(employee_id, backend_url, screenshot_boost: S
         str(Path.home() / "Desktop"), str(Path.home() / "Documents"), str(Path.home() / "Downloads"),
     ]
     threads = [
-        threading.Thread(target=browser_history_loop, args=(employee_id, backend_url, screenshot_boost), daemon=True),
-        threading.Thread(target=usb_loop, args=(employee_id, backend_url, shared_drive_state), daemon=True),
+        threading.Thread(target=browser_history_loop, args=(employee_id, backend_url, screenshot_boost, 10, verify), daemon=True),
+        threading.Thread(target=usb_loop, args=(employee_id, backend_url, shared_drive_state, 3, verify), daemon=True),
         threading.Thread(target=file_activity_loop,
-                          args=(employee_id, backend_url, watched_folders, shared_drive_state), daemon=True),
-        threading.Thread(target=flagged_app_loop, args=(employee_id, backend_url, screenshot_boost), daemon=True),
+                          args=(employee_id, backend_url, watched_folders, shared_drive_state, 15, verify), daemon=True),
+        threading.Thread(target=flagged_app_loop, args=(employee_id, backend_url, screenshot_boost, 20, 2, verify), daemon=True),
     ]
     for t in threads:
         t.start()

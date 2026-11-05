@@ -212,11 +212,17 @@ def log_consent_to_backend():
             time.sleep(5)
 
 
-def start_remote_session_thread():
+def start_remote_session_thread(ssl_context=None, token_provider=None):
     blank_controller = BlankScreenController()
 
     def _run():
-        asyncio.run(run_remote_session(EMPLOYEE_ID, BACKEND_HTTP_URL, blank_controller))
+        asyncio.run(run_remote_session(
+            EMPLOYEE_ID,
+            BACKEND_HTTP_URL,
+            blank_controller,
+            ssl_context=ssl_context,
+            token_provider=token_provider,
+        ))
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -431,10 +437,10 @@ def main(argv=None):
             token_provider=token_provider,
             ssl_context=ssl_context,
         )
-        start_remote_session_thread()
+        start_remote_session_thread(ssl_context=ssl_context, token_provider=token_provider)
 
         screenshot_boost = ScreenshotBoost()
-        start_activity_monitor_threads(EMPLOYEE_ID, BACKEND_HTTP_URL, screenshot_boost)
+        start_activity_monitor_threads(EMPLOYEE_ID, BACKEND_HTTP_URL, screenshot_boost, verify=VERIFY)
 
         capture_and_upload_loop(screenshot_boost)
     except Exception as e:
