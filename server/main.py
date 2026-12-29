@@ -605,6 +605,69 @@ async def revoke_agent(agent_id: str, request: Request,
     return {"status": "revoked"}
 
 
+@app.get("/api/agents/{agent_id}/policy")
+def get_agent_policy(agent_id: str, request: Request,
+                     db: Session = Depends(get_db)):
+    """Return the current policy for an agent.
+
+    The agent polls this endpoint on connect and periodically to pick up
+    policy changes without a restart.  Auth: agent JWT (typ=agent) or
+    admin bearer token.
+    """
+    # Accept either an admin user or the agent's own JWT
+    token = None
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:]
+
+    if token:
+        # Try admin token first
+        try:
+            payload = decode_token(token)
+            if payload:
+                pass  # admin is fine
+        except Exception:
+            # Try agent token
+            try:
+                agent_payload = decode_agent_token(token)
+                if agent_payload.get("agent_id") != agent_id:
+                    raise HTTPException(status_code=403, detail="Token agent_id mismatch")
+            except Exception:
+                raise HTTPException(status_code=401, detail="Invalid token")
+    else:
+        raise HTTPException(status_code=401, detail="Missing authorization")
+
+    agent = db.query(Agent).filter(Agent.agent_id == agent_id).first()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if agent.revoked:
+        raise HTTPException(status_code=403, detail="Agent is revoked")
+
+    # Build policy from AppSettings / defaults
+    def _setting(key, default):
+        row = db.query(AppSetting).filter(AppSetting.key == key).first()
+        return row.value if row else default
+
+    policy = {
+        "screenshot_interval": int(_setting("screenshot_interval", "10")),
+        "heartbeat_interval": int(_setting("heartbeat_interval", "15")),
+        "idle_threshold": int(_setting("idle_threshold", "60")),
+        "idle_state_threshold": int(_setting("idle_state_threshold", "300")),
+        "window_poll_interval": int(_setting("window_poll_interval", "60")),
+        "log_level": _setting("agent_log_level", "INFO"),
+        "features": {
+            "screenshots": _setting("feature_screenshots", "true") == "true",
+            "activity_monitor": _setting("feature_activity_monitor", "true") == "true",
+            "remote_control": _setting("feature_remote_control", "true") == "true",
+            "idle_tracking": _setting("feature_idle_tracking", "true") == "true",
+            "browser_history": _setting("feature_browser_history", "true") == "true",
+            "usb_monitoring": _setting("feature_usb_monitoring", "true") == "true",
+            "file_monitoring": _setting("feature_file_monitoring", "true") == "true",
+        },
+    }
+    return policy
+
+
 # ---------- Consent (called by installer/agent, no auth -- pre-login by design) ----------
 
 @app.post("/consent")
